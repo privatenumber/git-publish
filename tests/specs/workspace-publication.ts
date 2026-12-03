@@ -9,7 +9,7 @@ import spawn from 'nano-spawn';
 import which from 'which';
 import { createGit, createGitFixture, mockGitSshTransport } from '../utils/create-git.ts';
 import { gitPublish } from '../utils/git-publish.ts';
-import { createCleanupFailureHook } from '../utils/create-cleanup-failure-hook.ts';
+import { failTemporaryDirectoryRemoval } from '../utils/fail-temporary-directory-removal.ts';
 import { createYarnEnvironment } from '../utils/yarn-environment.ts';
 
 // npm is not always next to process.execPath (pnpm-managed Node runtimes ship
@@ -533,7 +533,8 @@ exec "${npmPath}" "$@"
 				required: ['app'],
 				optional: [],
 				installSpecifiers: [specifier],
-				installCommand: `npm i '${specifier}'`,
+				installFlags: ['--allow-git=all'],
+				installCommand: `npm i --allow-git=all '${specifier}'`,
 			});
 			expect(json.packages.map((item: { name: string }) => item.name)).toStrictEqual(['app']);
 			const installOutput = result.stdout.slice(result.stdout.indexOf('→ Install'));
@@ -873,10 +874,12 @@ exec "${npmPath}" "$@"
 		return fixture;
 	};
 
-	test('batches history and selector-conflict lookups separately for distinct remote names', async () => {
+	test('batches history and selector-conflict lookups separately for distinct history and push URLs', async () => {
 		await using batchRemote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createChainWorkspace('batch', batchRemote.path);
 		const packagePath = fixture.getPath('packages/adapter');
+		// The same repository through another transport keeps the fetch URL for history
+		await fixture.git('remote', ['set-url', '--push', 'origin', pathToFileURL(batchRemote.path).href]);
 		const first = await gitPublish(packagePath);
 		expect('exitCode' in first).toBe(false);
 		const gitPath = path.resolve(await which('git'));
@@ -903,13 +906,16 @@ exec '${gitPath}' "$@"
 		expect('exitCode' in batched).toBe(false);
 		const log = await fs.readFile(callsPath, 'utf8');
 		const calls = log.trim().split('\n');
+		// The internal remote names are random per run
+		const fetchRemote = /^ls-remote --refs --branches (git-publish-source-\S+) /.exec(calls[0]!)![1]!;
+		const pushRemote = /^ls-remote --refs (git-publish-(?!source-)\S+) /.exec(calls[1]!)![1]!;
 		expect(calls.slice(0, 2)).toStrictEqual([
-			['ls-remote', '--refs', '--branches', 'publish-source', ...heads].join(' '),
-			['ls-remote', '--refs', 'publish', ...conflicts.flat()].join(' '),
+			['ls-remote', '--refs', '--branches', fetchRemote, ...heads].join(' '),
+			['ls-remote', '--refs', pushRemote, ...conflicts.flat()].join(' '),
 		]);
-		expect(calls).toHaveLength(4);
-		expect(calls[2]).toMatch(/^fetch .* publish-source /);
-		expect(calls[3]).toMatch(/^push .* --no-verify publish /);
+		// Every publication is unchanged, so nothing is pushed
+		expect(calls).toHaveLength(3);
+		expect(calls[2]).toMatch(new RegExp(`^fetch .* ${fetchRemote} `));
 	});
 
 	test('rejects a remote tag on a transitive package branch before packing, except in dry runs', async () => {
@@ -942,7 +948,7 @@ exec '${npmPath}' "$@"
 			expect(result.output).toContain(`Remote ref "${tag}" conflicts with publish branch "${branch}"`);
 			expect(result.output).toContain('A package manager can resolve this ref instead of the branch');
 		}
-		expect(await fixture.readFile('git-calls', 'utf8')).toBe('lookup\nlookup\nlookup\n');
+		expect(await fixture.readFile('git-calls', 'utf8')).toBe('lookup\nlookup\n');
 		expect(await remote.git('for-each-ref', ['--format=%(refname)'])).toBe(tag);
 	});
 
@@ -1808,9 +1814,11 @@ exec '${npmPath}' "$@"
 		const lines = result.stdout.split('\n');
 		const header = lines.find(line => line.startsWith('Package '))!;
 		const row = lines.find(line => line.startsWith('extra-a '))!;
-		expect(row).toMatch(/^extra-a +npm\/all-extra-a +[\da-f]{7} +published +root$/);
-		expect(['Branch', 'Commit', 'Status', 'Role'].map(title => header.indexOf(title)))
-			.toStrictEqual(['npm/', /[\da-f]{7} /, 'published', 'root'].map(cell => row.search(cell)));
+		// Every row is a root, so the Role column is omitted
+		expect(header).toMatch(/^Package +Branch +Commit +Status$/);
+		expect(row).toMatch(/^extra-a +npm\/all-extra-a +[\da-f]{7} +published$/);
+		expect(['Branch', 'Commit', 'Status'].map(title => header.indexOf(title)))
+			.toStrictEqual(['npm/', /[\da-f]{7} /, 'published'].map(cell => row.search(cell)));
 		expect(result.stdout).not.toContain('Use --json');
 		expect(lines.filter(line => line.startsWith('→ Install '))).toStrictEqual([
 			'→ Install @test/adapter',
@@ -2087,8 +2095,8 @@ exec '${npmPath}' "$@"
 			commit: await fixture.git('rev-parse', ['HEAD']),
 		});
 		const repository = `git+${pathToFileURL(setRemote.path).href}`;
-		const aCommand = `npm install '${repository}#npm/sets-a' '${repository}#npm/sets-core'`;
-		const bCommand = `npm install '${repository}#npm/sets-b'`;
+		const aCommand = `npm install --allow-git=all '${repository}#npm/sets-a' '${repository}#npm/sets-core'`;
+		const bCommand = `npm install --allow-git=all '${repository}#npm/sets-b'`;
 		const core = data.packages.find(item => item.name === 'core')!;
 		const manifest = JSON.parse(await setRemote.git('show', ['npm/sets-b:package.json']));
 		expect(core.installSpecifier).toBe(`${repository}#npm/sets-core`);
@@ -2096,24 +2104,27 @@ exec '${npmPath}' "$@"
 		const runtimeAndPeer = JSON.parse(await setRemote.git('show', ['npm/sets-a:package.json']));
 		expect(runtimeAndPeer.dependencies.core).toBe(core.installSpecifier);
 		expect(runtimeAndPeer.peerDependencies.core).toBe('^1.0.0');
-		const cCommand = `npm install '${repository}#npm/sets-c' '${core.installSpecifier}'`;
+		const cCommand = `npm install --allow-git=all '${repository}#npm/sets-c' '${core.installSpecifier}'`;
 		expect(data.installSets).toStrictEqual({
 			a: {
 				required: ['a', 'core'],
 				optional: [],
 				installSpecifiers: [`${repository}#npm/sets-a`, `${repository}#npm/sets-core`],
+				installFlags: ['--allow-git=all'],
 				installCommand: aCommand,
 			},
 			b: {
 				required: ['b', 'core'],
 				optional: [],
 				installSpecifiers: [`${repository}#npm/sets-b`],
+				installFlags: ['--allow-git=all'],
 				installCommand: bCommand,
 			},
 			c: {
 				required: ['c', 'core', 'b'],
 				optional: [],
 				installSpecifiers: [`${repository}#npm/sets-c`, core.installSpecifier],
+				installFlags: ['--allow-git=all'],
 				installCommand: cCommand,
 			},
 		});
@@ -2124,9 +2135,10 @@ exec '${npmPath}' "$@"
 			['b', bCommand],
 			['c', cCommand],
 		] as const) {
-			const printedCommand = command.replace('npm install ', 'npm install --allow-git=all ');
-			expect(result.stdout).toContain(`→ Install ${name}\n  ${printedCommand}\n  npm 12+: set allow-git=all in .npmrc`);
+			expect(result.stdout).toContain(`→ Install ${name}\n  ${command}\n`);
 		}
+		// Every section shares the note, so it is printed once
+		expect(result.stdout.split('npm 12+: set allow-git=all in .npmrc')).toHaveLength(2);
 
 		// npm 12.2.2 expects the advertised HEAD to resolve, even with an explicit selector.
 		await setRemote.git('symbolic-ref', ['HEAD', 'refs/heads/npm/sets-core']);
@@ -2417,7 +2429,8 @@ exec '${npmPath}' "$@"
 					required: ['standalone'],
 					optional: [],
 					installSpecifiers: [`git+file://${standaloneRemote.path}#npm/standalone`],
-					installCommand: `npm i 'git+file://${standaloneRemote.path}#npm/standalone'`,
+					installFlags: ['--allow-git=all'],
+					installCommand: `npm i --allow-git=all 'git+file://${standaloneRemote.path}#npm/standalone'`,
 				},
 			},
 			aliases: { standalone: {} },
@@ -2477,7 +2490,7 @@ exec '${npmPath}' "$@"
 
 		expect('exitCode' in gitPublishProcess).toBe(false);
 		expect(gitPublishProcess.stdout).toContain(`Published "@test/adapter" from "${branchName}"`);
-		expect(gitPublishProcess.stdout).toContain('Packages');
+		expect(gitPublishProcess.stdout).not.toContain('Packages');
 		expect(gitPublishProcess.stdout).toContain('@test/core');
 		expect(gitPublishProcess.stdout).toMatch(/@test\/core[^\n]*\(\d+(?:\.\d+)?(?:ms|s)\)/);
 		expect(gitPublishProcess.stdout).toContain('@test/broker');
@@ -2490,13 +2503,43 @@ exec '${npmPath}' "$@"
 		expect(gitPublishProcess.stdout.split('→ Install @test/adapter')).toHaveLength(2);
 	});
 
+	test('prints a pack failure under the failing package, not under a group task', async () => {
+		await using failRemote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createChainWorkspace('pack-failure', failRemote.path, {
+			corePrepack: 'node -e "process.exit(1)"',
+		});
+		const result = await gitPublish(fixture.getPath('packages/adapter'));
+		onTestFail(() => console.log(result.output));
+		expect('exitCode' in result).toBe(true);
+		expect(result.output).not.toContain('Packages');
+		const failure = /Command failed with exit code 1: npm pack/g;
+		expect(result.output).toMatch(/✖ @test\/core [^\n]*\n {4}→ Command failed with exit code 1: npm pack/);
+		// tasuku also sets the error on each ancestor task, so the root repeats it once
+		expect(result.output.match(failure)).toHaveLength(2);
+	});
+
+	test('prints an install note shared by every section once, after the sections', async () => {
+		await using noteRemote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createChainWorkspace('shared-note', noteRemote.path);
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.output));
+		expect('exitCode' in result).toBe(false);
+		const note = 'npm 12+: set allow-git=all in .npmrc to avoid EALLOWGIT on npm ci, clean installs, and updates.';
+		expect(result.stdout.split(note)).toHaveLength(2);
+		expect(result.stdout.trimEnd().endsWith(`\n\n${note}`)).toBe(true);
+		expect(result.stdout.split('→ Install ')).toHaveLength(4);
+	});
+
 	test('retains publication success when cleanup fails', async () => {
 		const branchName = 'test-workspace-cleanup-failure';
 		await using fixture = await createChainWorkspace(branchName, remoteFixture.path);
-		await using hookFixture = await createFixture();
-		const gitPublishProcess = await gitPublish(path.join(fixture.path, 'packages/adapter'), [], {
-			NODE_OPTIONS: await createCleanupFailureHook(hookFixture),
-		});
+		// The publication succeeds, and then git-publish fails to remove its temporary directory
+		await using cleanupFailure = await failTemporaryDirectoryRemoval();
+		const gitPublishProcess = await gitPublish(
+			path.join(fixture.path, 'packages/adapter'),
+			[],
+			cleanupFailure.env,
+		);
 
 		expect('exitCode' in gitPublishProcess).toBe(false);
 		expect(await remoteGit('rev-parse', [`npm/${branchName}-@test/adapter`])).toBeTruthy();
@@ -2541,7 +2584,7 @@ exec '${npmPath}' "$@"
 		const gitPublishProcess = await gitPublish(repositoryPath);
 
 		expect('exitCode' in gitPublishProcess).toBe(false);
-		expect(gitPublishProcess.stdout).toContain('Publishing source "inner" → "npm/inner"');
+		expect(gitPublishProcess.stdout).toMatch(/Successfully published branch: npm\/inner \([\da-f]{7}\)/);
 		expect(await nestedRemoteGit('show', ['npm/inner:package.json'])).toContain('@test/inner');
 	});
 

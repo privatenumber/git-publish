@@ -9,6 +9,78 @@ import { createGit, createGitFixture } from '../utils/create-git.ts';
 import { gitPublish } from '../utils/git-publish.ts';
 
 describe('Remote transport', async () => {
+	test('rejects an empty --remote before packing', async () => {
+		await using marker = await createFixture();
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				scripts: { prepack: `node -e "require('node:fs').writeFileSync('${marker.getPath('packed')}', '')"` },
+			}),
+		});
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'initial']);
+		await fixture.git('branch', ['npm/safe']);
+		const sourceReferences = await fixture.git('for-each-ref');
+		for (const args of [['--fresh', '--remote='], ['--fresh', '--remote'], ['--dry', '--remote=']]) {
+			const result = await gitPublish(fixture.path, ['--branch', 'npm/safe', ...args]);
+			expect(('exitCode' in result) && result.exitCode).toBe(1);
+			expect(result.output).toContain('--remote requires a remote name or Git URL.');
+			expect(await marker.exists('packed')).toBe(false);
+			expect(await fixture.git('for-each-ref')).toBe(sourceReferences);
+		}
+	});
+
+	test('publishes to the selected remote despite inherited settings for old internal remote names', async () => {
+		await using destination = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+		});
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'initial']);
+		await fixture.git('branch', ['published']);
+		await fixture.git('remote', ['add', 'origin', destination.path]);
+		const sourceReferences = await fixture.git('for-each-ref');
+		const result = await gitPublish(fixture.path, ['--branch', 'published'], {
+			GIT_CONFIG_COUNT: '2',
+			GIT_CONFIG_KEY_0: 'remote.publish.url',
+			GIT_CONFIG_VALUE_0: fixture.path,
+			GIT_CONFIG_KEY_1: 'remote.publish-source.url',
+			GIT_CONFIG_VALUE_1: fixture.path,
+		});
+		expect('exitCode' in result).toBe(false);
+		expect(await destination.git('rev-parse', ['refs/heads/published'])).toMatch(/^[0-9a-f]{40}$/);
+		expect(result.output).not.toMatch(/git-publish-(?:source-)?[0-9a-f]{8}-[0-9a-f-]{27}/i);
+		expect(await fixture.git('for-each-ref')).toBe(sourceReferences);
+	});
+
+	test('ignores pushInsteadOf for an explicit pushurl', async () => {
+		await using fetchRemote = await createGitFixture(undefined, ['--bare']);
+		await using pushRemote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+		}, ['--initial-branch=source']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'initial']);
+		await fixture.git('branch', ['npm/source']);
+		const sourceReferences = await fixture.git('for-each-ref');
+		await fixture.git('remote', ['add', 'origin', fetchRemote.path]);
+		await fixture.git('config', ['remote.origin.pushurl', pushRemote.path]);
+		await fixture.git('config', [`url.${fixture.path}.pushInsteadOf`, pushRemote.path]);
+		expect(await fixture.git('remote', ['get-url', '--push', 'origin'])).toBe(pushRemote.path);
+		const result = await gitPublish(fixture.path, ['--fresh']);
+		expect('exitCode' in result).toBe(false);
+		expect(await pushRemote.git('rev-parse', ['npm/source'])).toMatch(/^[0-9a-f]{40}$/);
+		expect(await fetchRemote.git('for-each-ref')).toBe('');
+		expect(await fixture.git('for-each-ref')).toBe(sourceReferences);
+	});
+
 	test('rejects a whitespace-containing remote before dry-run output', async () => {
 		await using fixture = await createGitFixture({
 			'package.json': JSON.stringify({
@@ -27,7 +99,7 @@ describe('Remote transport', async () => {
 		await using fixture = await createGitFixture();
 		await fixture.git('remote', ['add', 'origin', 'https://host/repo.git']);
 		await fixture.git('config', ['remote.origin.url', 'https://host/repo.git\nsecret']);
-		const result = getPublishRemote(fixture.path, 'origin', true);
+		const result = getPublishRemote(fixture.path, 'origin');
 		await expect(result).rejects.toThrow('Remote "origin" uses a URL');
 		await expect(result).rejects.not.toThrow('secret');
 	});
@@ -35,7 +107,7 @@ describe('Remote transport', async () => {
 	test('names the configured remote when rejecting an IPv6 SCP host', async () => {
 		await using fixture = await createGitFixture();
 		await fixture.git('remote', ['add', 'origin', 'git@[2001:db8::1]:repo.git']);
-		await expect(getPublishRemote(fixture.path, 'origin', true)).rejects.toThrow('Remote "origin" uses a URL that package managers cannot install from.');
+		await expect(getPublishRemote(fixture.path, 'origin')).rejects.toThrow('Remote "origin" uses a URL that package managers cannot install from.');
 	});
 	test('publishes to a local path containing a hash', async () => {
 		await using destination = await createFixture();
@@ -86,7 +158,7 @@ describe('Remote transport', async () => {
 			await using fixture = await createGitFixture();
 			await fixture.git('remote', ['add', 'origin', 'https://github.com/a/r.git']);
 			await fixture.git('config', ['remote.origin.pushurl', pushUrl]);
-			const result = getPublishRemote(fixture.path, 'origin', true);
+			const result = getPublishRemote(fixture.path, 'origin');
 			await expect(result).rejects.toThrow('Remote "origin" uses a URL that package managers cannot install from.');
 			await expect(result).rejects.not.toThrow('secret');
 		});
@@ -112,13 +184,13 @@ describe('Remote transport', async () => {
 
 	test('rejects single-letter helper syntax during remote resolution', async () => {
 		await using fixture = await createGitFixture();
-		await expect(getPublishRemote(fixture.path, 'x::address', false)).rejects.toThrow('The remote URL uses a URL that package managers cannot install from.');
+		await expect(getPublishRemote(fixture.path, 'x::address')).rejects.toThrow('The remote URL uses a URL that package managers cannot install from.');
 	});
 
 	test('names configured remotes without exposing their URLs', async () => {
 		await using fixture = await createGitFixture();
 		await fixture.git('remote', ['add', 'origin', 's3://user:secret@host/r']);
-		const result = getPublishRemote(fixture.path, 'origin', true);
+		const result = getPublishRemote(fixture.path, 'origin');
 		await expect(result).rejects.toThrow('Remote "origin" uses a URL that package managers cannot install from.');
 		await expect(result).rejects.not.toThrow('secret');
 	});
@@ -126,7 +198,7 @@ describe('Remote transport', async () => {
 	if (process.platform !== 'win32') {
 		test('rejects single-letter URL remotes before local normalization', async () => {
 			await using fixture = await createGitFixture();
-			const result = getPublishRemote(fixture.path, 'x://user:secret@host/r', false);
+			const result = getPublishRemote(fixture.path, 'x://user:secret@host/r');
 			await expect(result).rejects.toThrow('The remote URL uses a URL');
 			await expect(result).rejects.not.toThrow('secret');
 		});
@@ -199,7 +271,7 @@ describe('Remote transport', async () => {
 		await using fixture = await createGitFixture();
 		await fixture.git('remote', ['add', 'origin', 'https://example.test/upstream/repo.git']);
 		await fixture.git('config', ['url.https://example.test/fork/.pushInsteadOf', 'https://example.test/upstream/']);
-		const remote = await getPublishRemote(fixture.path, 'origin', true);
+		const remote = await getPublishRemote(fixture.path, 'origin');
 		expect(remote.installUrl).toBe('https://example.test/fork/repo.git');
 		expect(remote.historyUrl).toBe('https://example.test/fork/repo.git');
 	});
@@ -255,7 +327,7 @@ describe('Remote transport', async () => {
 		await using fixture = await createGitFixture();
 		const name = 'https://user:secret@example.test/repo';
 		await fixture.git('config', [`remote.${name}.pushurl`, 'https://example.test/a']);
-		const result = getPublishRemote(fixture.path, name, false);
+		const result = getPublishRemote(fixture.path, name);
 		await expect(result).rejects.toThrow('Selected remote has no fetch URL configured or remaining after an empty URL reset.');
 		await expect(result).rejects.not.toThrow('secret');
 		await expect(result).rejects.not.toThrow('example.test');
@@ -320,7 +392,7 @@ describe('Remote transport', async () => {
 		await fixture.git('remote', ['add', 'origin', 'https://example.test/a.git']);
 		await fixture.git('config', ['--add', 'remote.origin.url', '']);
 		await fixture.git('config', ['--add', 'remote.origin.url', 'https://example.test/b.git']);
-		const remote = await getPublishRemote(fixture.path, 'origin', true);
+		const remote = await getPublishRemote(fixture.path, 'origin');
 		expect(remote.installUrl).toBe('https://example.test/b.git');
 		expect(remote.pushUrl).toBe('https://example.test/b.git');
 	});
@@ -331,7 +403,7 @@ describe('Remote transport', async () => {
 		for (const url of ['https://example.test/b.git', 'https://example.test/c.git', '']) {
 			await fixture.git('config', ['--add', 'remote.origin.pushurl', url]);
 		}
-		const remote = await getPublishRemote(fixture.path, 'origin', true);
+		const remote = await getPublishRemote(fixture.path, 'origin');
 		expect(remote.pushUrl).toBe('https://example.test/a.git');
 	});
 
@@ -340,7 +412,7 @@ describe('Remote transport', async () => {
 		await fixture.git('remote', ['add', 'origin', 'https://example.test/a.git']);
 		await fixture.git('config', ['--add', 'remote.origin.url', '']);
 		await fixture.git('config', ['remote.origin.pushurl', 'https://example.test/b.git']);
-		await expect(getPublishRemote(fixture.path, 'origin', false)).rejects.toThrow('Remote "origin" has no fetch URL configured or remaining after an empty URL reset.');
+		await expect(getPublishRemote(fixture.path, 'origin')).rejects.toThrow('Remote "origin" has no fetch URL configured or remaining after an empty URL reset.');
 	});
 
 	for (const key of ['url', 'pushurl']) {
@@ -372,7 +444,7 @@ describe('Remote transport', async () => {
 		const name = 'https://user:secret@example.test/repo';
 		await fixture.git('config', [`remote.${name}.url`, 'https://example.test/a']);
 		await fs.appendFile(fixture.getPath('.git/config'), `\n[remote "${name}"]\n\tpushurl\n\tpushurl = https://example.test/b\n`);
-		const result = getPublishRemote(fixture.path, name, false);
+		const result = getPublishRemote(fixture.path, name);
 		await expect(result).rejects.toThrow('Selected remote has invalid Git remote configuration.');
 		await expect(result).rejects.not.toThrow('secret');
 		await expect(result).rejects.not.toThrow('example.test');
@@ -413,7 +485,7 @@ describe('Remote transport', async () => {
 		const name = 'https://user:secret@example.test/repo';
 		await fixture.git('config', ['--add', `remote.${name}.url`, 'https://user:other-secret@example.test/a']);
 		await fixture.git('config', ['--add', `remote.${name}.url`, 'https://example.test/b']);
-		const result = getPublishRemote(fixture.path, name, false);
+		const result = getPublishRemote(fixture.path, name);
 		await expect(result).rejects.toThrow('Selected remote has 2 push URLs.');
 		await expect(result).rejects.not.toThrow('secret');
 		await expect(result).rejects.not.toThrow('example.test');
