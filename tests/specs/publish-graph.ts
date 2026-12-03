@@ -321,7 +321,6 @@ describe('Publication graph', () => {
 			unpublishedFilesFieldEntries: [],
 			reusedExistingCommit: false,
 			version: '1.0.0',
-			remoteDependency: false,
 			peerDependencies: {},
 			dependencies: [],
 			peers: [],
@@ -464,7 +463,6 @@ describe('Publication graph', () => {
 			unpublishedFilesFieldEntries: [],
 			reusedExistingCommit: false,
 			version: '1.0.0',
-			remoteDependency: node.key === 'adapter',
 			peerDependencies: {},
 			dependencies: [],
 			peers: [],
@@ -487,7 +485,7 @@ describe('Publication graph', () => {
 		});
 		const output = formatWorkspaceResult(npm);
 		expect(output).toContain("npm install --allow-git=all 'git+https://example.test/repo#npm/app'\n");
-		expect(output).toContain("Optional peers adapter:\n  npm install --allow-git=all --allow-remote=all 'git+https://example.test/repo#npm/adapter' 'git+https://example.test/repo#npm/core'\n  npm 12+: set allow-git=all and allow-remote=all in .npmrc to avoid EALLOWGIT and EALLOWREMOTE");
+		expect(output).toContain("Optional peers adapter:\n  npm install --allow-git=all 'git+https://example.test/repo#npm/adapter' 'git+https://example.test/repo#npm/core'");
 		expect(output).not.toContain('#npm/platform');
 		expect(output).not.toContain('Optional workspace dependencies core install transitively');
 
@@ -542,7 +540,6 @@ describe('Publication graph', () => {
 			unpublishedFilesFieldEntries: [],
 			reusedExistingCommit: false,
 			version: '1.0.0',
-			remoteDependency: false,
 			peerDependencies: {},
 			dependencies: [],
 			peers: [],

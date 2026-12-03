@@ -43,8 +43,7 @@ export const createWorkspaceResult = ({
 	);
 	// A consumer's other dependencies may also be Git-published packages that the publisher
 	// cannot see, so npm and pnpm always allow Git subdependencies.
-	// Only npm's tarball setting depends on the packed manifests.
-	const getInstallSettings = (...sets: ReadonlySet<string>[]): {
+	const getInstallSettings = (): {
 		flags: string[];
 		note?: string;
 	} => {
@@ -55,12 +54,9 @@ export const createWorkspaceResult = ({
 			};
 		}
 		if (packageManager === 'npm') {
-			const remote = sets.some(names => [...names].some(name => (
-				preparations.get(name)!.remoteDependency
-			)));
 			return {
-				flags: ['--allow-git=all', ...(remote ? ['--allow-remote=all'] : [])],
-				note: `npm 12+: set allow-git=all${remote ? ' and allow-remote=all' : ''} in .npmrc to avoid ${remote ? 'EALLOWGIT and EALLOWREMOTE' : 'EALLOWGIT'} on npm ci, clean installs, and updates.`,
+				flags: ['--allow-git=all'],
+				note: 'npm 12+: set allow-git=all in .npmrc to avoid EALLOWGIT on npm ci, clean installs, and updates.',
 			};
 		}
 		if (packageManager === 'pnpm') {
@@ -71,6 +67,7 @@ export const createWorkspaceResult = ({
 		}
 		return { flags: [] };
 	};
+	const settings = getInstallSettings();
 	const results = plan.roots.map((root) => {
 		const required = reachable([root], isRequired);
 		const all = reachable([root], () => true);
@@ -97,7 +94,6 @@ export const createWorkspaceResult = ({
 			...args.map(shellQuote),
 		].join(' ');
 		const installSpecifiers = getInstallArguments(rootTargets);
-		const settings = getInstallSettings(installed);
 		const followUps: string[] = [];
 		const peers = followUpPeers.filter(edge => (
 			(edge.kind === 'optionalPeer' || !required.has(edge.from))
@@ -109,9 +105,6 @@ export const createWorkspaceResult = ({
 		}
 		if (peers.length > 0) {
 			const optionalPeerTargets = new Map(peers.map(peer => [peer.key, peer.target]));
-			const peerPolicyClosure = reachable(optionalPeerTargets.values(), edge => (
-				edge.kind !== 'optionalPeer'
-			));
 			for (const name of reachable(optionalPeerTargets.values(), isRequired)) {
 				for (const edge of edgesBySource.get(name)!) {
 					if (edge.kind === 'peer' && !rootTargets.has(edge.key)) {
@@ -120,16 +113,12 @@ export const createWorkspaceResult = ({
 				}
 			}
 			const followUp = getInstallArguments(optionalPeerTargets);
-			const peerSettings = getInstallSettings(installed, peerPolicyClosure);
 			const peerLabel = `Optional peers ${[...new Set(peers.map(peer => peer.key))].join(', ')}`;
-			const peerCommand = formatCommand(followUp, peerSettings.flags);
-			if (peerSettings.flags.length > 0) {
+			const peerCommand = formatCommand(followUp, settings.flags);
+			if (settings.flags.length > 0) {
 				followUps.push(`${peerLabel}:`, peerCommand);
 			} else {
 				followUps.push(`${peerLabel}: install with ${peerCommand}`);
-			}
-			if (peerSettings.note && peerSettings.note !== settings.note) {
-				followUps.push(peerSettings.note);
 			}
 		}
 		return [root, {

@@ -16,41 +16,6 @@ describe('Package managers', async () => {
 	onFinish(() => remoteFixture.rm());
 	const { git: remoteGit } = remoteFixture;
 
-	const tarballDependency = 'https://example.test/external.tgz';
-	for (const [label, fields, npmRemote] of [
-		['explicit-git', { optionalDependencies: { external: 'git+https://example.test/external.git#main' } }, false],
-		['generic-https-git', { optionalDependencies: { external: 'https://example.test/external.git#main' } }, true],
-		['tarball-url', { dependencies: { external: tarballDependency } }, true],
-		['required-remote-peer', { peerDependencies: { external: tarballDependency } }, true],
-		['optional-remote-peer', {
-			peerDependencies: { external: tarballDependency },
-			peerDependenciesMeta: { external: { optional: true } },
-		}, false],
-		['shadowed-tarball-peer', {
-			optionalDependencies: { external: '^1.0.0' },
-			peerDependencies: { external: tarballDependency },
-		}, false],
-	] as const) {
-		test(`reports the npm remote setting for ${label} in the packed manifest`, async () => {
-			await using fixture = await createGitFixture({
-				'package.json': JSON.stringify({
-					name: 'test-pkg',
-					version: '1.0.0',
-					...fields,
-				}),
-			}, [`--initial-branch=policy-${label}`]);
-			await fixture.git('add', ['.']);
-			await fixture.git('commit', ['-m', 'Initial commit']);
-			await fixture.git('remote', ['add', 'origin', remoteFixture.path]);
-			const npm = await gitPublish(fixture.path);
-			expect('exitCode' in npm).toBe(false);
-			expect(npm.stdout).toContain(`\n  npm i --allow-git=all${npmRemote ? ' --allow-remote=all' : ''} '`);
-			expect(npm.stdout).toContain(npmRemote
-				? 'npm 12+: set allow-git=all and allow-remote=all in .npmrc to avoid EALLOWGIT and EALLOWREMOTE on npm ci, clean installs, and updates.'
-				: 'npm 12+: set allow-git=all in .npmrc to avoid EALLOWGIT on npm ci, clean installs, and updates.');
-		});
-	}
-
 	describe('bun', () => {
 		test('installs and locks a transitive publish branch containing an @ segment', async () => {
 			await using remote = await createGitFixture(undefined, ['--bare', '--initial-branch=main']);
