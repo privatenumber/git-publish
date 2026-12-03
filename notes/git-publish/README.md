@@ -2,6 +2,7 @@
 
 Project decisions for publishing packages, including monorepo packages, to Git branches.
 
+- [Non-goals and removed features](./non-goals.md): scannable index of intentionally excluded, unsupported, or removed features with evidence and revisit conditions.
 - [Branches as a prerelease channel](./branch-channel.md): why manifests and install commands use moving branches, how package managers resolve them, and what lockfiles pin.
 - [Monorepo install sets](./monorepo-install-sets.md): why each package gets its own branch, why install commands list only selected packages and required peers, and which alternatives were rejected.
 - [Workspace dependency resolution](./workspace-dependency-resolution.md): which manifest entries count as internal dependencies for each package manager, and how peers, optional dependencies, aliases, private packages, and pack hooks are handled.
