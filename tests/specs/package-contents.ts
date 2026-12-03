@@ -5,11 +5,8 @@ import {
 	describe, test, expect, onFinish, onTestFail,
 } from 'manten';
 import spawn from 'nano-spawn';
-import { createFixture } from 'fs-fixture';
 import { createGitFixture } from '../utils/create-git.ts';
 import { gitPublish } from '../utils/git-publish.ts';
-
-type GitFixture = Awaited<ReturnType<typeof createGitFixture>>;
 
 describe('Package contents', async () => {
 	const remoteFixture = await createGitFixture(undefined, ['--bare']);
@@ -671,7 +668,7 @@ describe('Package contents', async () => {
 			expect(version).toBe(`0.0.0+sha-${shortCommit}`);
 		});
 
-		test('reuses an unchanged publication with the version SHA of its own source commit', async () => {
+		test('reuses the publication commit for the same source commit and creates a new one for a new source commit', async () => {
 			await using setup = await createVersionShaFixture({
 				'package.json': JSON.stringify({
 					name: 'app',
@@ -681,197 +678,37 @@ describe('Package contents', async () => {
 				'index.js': 'first',
 			}, 'version-sha-reuse');
 			const { fixture, remote } = setup;
-			const expectVersionShaMatchesMessage = async () => {
+			const expectVersionShaMatchesHead = async () => {
+				const commit = await fixture.git('rev-parse', ['HEAD']);
+				const shortCommit = await fixture.git('rev-parse', ['--short', 'HEAD']);
 				const manifest = await setup.readManifest('npm/version-sha-reuse');
 				const message = await remote.git('log', ['-1', '--format=%s', 'npm/version-sha-reuse']);
-				const shortCommit = /^Published from "version-sha-reuse" \(([\da-f]+)\)$/.exec(message)![1]!;
+				expect(message).toBe(`Published from "version-sha-reuse" (${shortCommit})`);
 				expect(manifest.version).toBe(`1.0.0+sha-${shortCommit}`);
-				expect(manifest.gitHead.startsWith(shortCommit)).toBe(true);
+				expect(manifest.gitHead).toBe(commit);
 				return manifest;
 			};
 			expect('exitCode' in await gitPublish(fixture.path, ['--version-sha'])).toBe(false);
-			const firstCommit = await fixture.git('rev-parse', ['HEAD']);
 			const firstPublication = await remote.git('rev-parse', ['npm/version-sha-reuse']);
+			await expectVersionShaMatchesHead();
 
-			await fixture.writeFile('notes.txt', 'not packed');
-			await fixture.git('add', ['notes.txt']);
-			await fixture.git('commit', ['-m', 'Unpacked change']);
+			// Re-publishing the same source commit reuses the existing publication commit
 			const reused = await gitPublish(fixture.path, ['--version-sha']);
 			onTestFail(() => console.log(reused.output));
 			expect('exitCode' in reused).toBe(false);
 			expect(reused.output).toContain('Unchanged; reusing existing commit');
 			expect(await remote.git('rev-parse', ['npm/version-sha-reuse'])).toBe(firstPublication);
-			const reusedManifest = await expectVersionShaMatchesMessage();
-			expect(reusedManifest.gitHead).toBe(firstCommit);
+			await expectVersionShaMatchesHead();
 
-			await fixture.writeFile('index.js', 'second');
-			await fixture.git('add', ['index.js']);
-			await fixture.git('commit', ['-m', 'Packed change']);
-			const changed = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(changed.output));
-			expect('exitCode' in changed).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-reuse^'])).toBe(firstPublication);
-			const changedManifest = await expectVersionShaMatchesMessage();
-			expect(changedManifest.gitHead).toBe(await fixture.git('rev-parse', ['HEAD']));
-		});
-
-		test('does not reuse a parent whose version SHA differs from its message', async () => {
-			const foreignCommit = `abcdef1${'0'.repeat(33)}`;
-			await using setup = await createVersionShaFixture({
-				'package.json': JSON.stringify({
-					name: 'app',
-					version: '1.0.0',
-					scripts: { prepack: 'node hook.cjs' },
-				}),
-				// Copies provenance from elsewhere, and leaves an existing version SHA alone
-				'hook.cjs': `const fs = require("fs"); const p = require("./package.json"); if (!p.version.includes("+")) { p.version = "1.0.0+sha-abcdef1"; p.gitHead = "${foreignCommit}"; fs.writeFileSync("package.json", JSON.stringify(p)); }`,
-			}, 'version-sha-foreign');
-			const { fixture, remote } = setup;
-			expect('exitCode' in await gitPublish(fixture.path)).toBe(false);
-			const plainPublication = await remote.git('rev-parse', ['npm/version-sha-foreign']);
-			const plain = await setup.readManifest('npm/version-sha-foreign');
-			expect(plain.gitHead).toBe(foreignCommit);
-
-			const result = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(result.output));
-			expect('exitCode' in result).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-foreign^'])).toBe(plainPublication);
-			const commit = await fixture.git('rev-parse', ['HEAD']);
-			const shortCommit = await fixture.git('rev-parse', ['--short', 'HEAD']);
-			const manifest = await setup.readManifest('npm/version-sha-foreign');
-			expect(manifest.version).toBe(`1.0.0+sha-${shortCommit}`);
-			expect(manifest.gitHead).toBe(commit);
-		});
-
-		for (const [description, forge] of [
-			['an empty version SHA', async (clone: GitFixture) => {
-				await clone.writeFile('package.json', JSON.stringify({
-					name: 'app',
-					version: '1.0.0+sha-',
-					gitHead: '',
-				}, null, 2));
-			}],
-			['a version SHA whose gitHead does not match', async (clone: GitFixture) => {
-				const manifest = JSON.parse(await clone.readFile('package.json', 'utf8'));
-				manifest.gitHead = '0'.repeat(40);
-				await clone.writeFile('package.json', JSON.stringify(manifest, null, 2));
-			}],
-			['a null manifest', async (clone: GitFixture) => {
-				await clone.writeFile('package.json', 'null');
-			}],
-			['a package.json mode change', async (clone: GitFixture) => {
-				await fs.chmod(clone.getPath('package.json'), 0o755);
-			}],
-		] as const) {
-			test(`does not reuse a parent with ${description}`, async () => {
-				await using setup = await createVersionShaFixture({
-					'package.json': JSON.stringify({
-						name: 'app',
-						version: '1.0.0',
-					}),
-				}, 'version-sha-forged');
-				const { fixture, remote } = setup;
-				expect('exitCode' in await gitPublish(fixture.path, ['--version-sha'])).toBe(false);
-				const shortCommit = await fixture.git('rev-parse', ['--short', 'HEAD']);
-
-				// Commit the forged parent with a message git-publish would write
-				await using clone = await createGitFixture();
-				await clone.git('fetch', [remote.path, 'npm/version-sha-forged']);
-				await clone.git('checkout', ['-B', 'forged', 'FETCH_HEAD']);
-				await forge(clone);
-				await clone.git('add', ['package.json']);
-				await clone.git('commit', ['-m', `Published from "version-sha-forged" (${shortCommit})`]);
-				await clone.git('push', [remote.path, 'HEAD:npm/version-sha-forged']);
-				const forged = await clone.git('rev-parse', ['HEAD']);
-
-				const result = await gitPublish(fixture.path, ['--version-sha']);
-				onTestFail(() => console.log(result.output));
-				expect('exitCode' in result).toBe(false);
-				expect(await remote.git('rev-parse', ['npm/version-sha-forged^'])).toBe(forged);
-				const { version } = await setup.readManifest('npm/version-sha-forged');
-				expect(version).toBe(`1.0.0+sha-${shortCommit}`);
-			});
-		}
-
-		test('does not reuse an identical tree whose message names another commit', async () => {
-			await using setup = await createVersionShaFixture({
-				'package.json': JSON.stringify({
-					name: 'app',
-					version: '1.0.0',
-				}),
-			}, 'version-sha-subject');
-			const { fixture, remote } = setup;
-			expect('exitCode' in await gitPublish(fixture.path, ['--version-sha'])).toBe(false);
-
-			await using clone = await createGitFixture();
-			await clone.git('fetch', [remote.path, 'npm/version-sha-subject']);
-			await clone.git('checkout', ['-B', 'forged', 'FETCH_HEAD']);
-			await clone.git('commit', ['--amend', '-m', 'Published from "version-sha-subject" (0000000)']);
-			await clone.git('push', ['--force', remote.path, 'HEAD:npm/version-sha-subject']);
-			const forged = await clone.git('rev-parse', ['HEAD']);
-
-			const republished = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(republished.output));
-			expect('exitCode' in republished).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-subject^'])).toBe(forged);
-			const replacement = await remote.git('rev-parse', ['npm/version-sha-subject']);
-
-			const reused = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(reused.output));
-			expect('exitCode' in reused).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-subject'])).toBe(replacement);
-		});
-
-		test('does not mistake a file named "package.json " for package.json', async () => {
-			await using setup = await createVersionShaFixture({
-				'package.json': JSON.stringify({
-					name: 'app',
-					version: '1.0.0',
-					scripts: { prepack: 'node hook.cjs' },
-				}),
-				// Each pack writes different content, so only this file changes between runs
-				'hook.cjs': 'require("fs").writeFileSync("package.json ", String(process.hrtime.bigint()));',
-			}, 'version-sha-space');
-			const { fixture, remote } = setup;
-			expect('exitCode' in await gitPublish(fixture.path, ['--version-sha'])).toBe(false);
-			const firstPublication = await remote.git('rev-parse', ['npm/version-sha-space']);
-			const firstContent = await remote.git('show', ['npm/version-sha-space:package.json ']);
-
-			const result = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(result.output));
-			expect('exitCode' in result).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-space^'])).toBe(firstPublication);
-			expect(await remote.git('show', ['npm/version-sha-space:package.json '])).not.toBe(firstContent);
-		});
-
-		test('reads the parent message regardless of log display settings', async () => {
-			await using key = await createFixture();
-			await spawn('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key.getPath('key')]);
-			await using setup = await createVersionShaFixture({
-				'package.json': JSON.stringify({
-					name: 'app',
-					version: '1.0.0',
-					files: ['index.js'],
-				}),
-				'index.js': '',
-			}, 'version-sha-signed');
-			const { fixture, remote } = setup;
-			await fixture.git('config', ['gpg.format', 'ssh']);
-			await fixture.git('config', ['user.signingkey', key.getPath('key.pub')]);
-			await fixture.git('config', ['commit.gpgSign', 'true']);
-			await fixture.git('config', ['log.showSignature', 'true']);
-			await fixture.git('config', ['i18n.logOutputEncoding', 'UTF-16LE']);
-			expect('exitCode' in await gitPublish(fixture.path, ['--version-sha'])).toBe(false);
-			const firstPublication = await remote.git('rev-parse', ['npm/version-sha-signed']);
-
+			// A new source commit creates a new publication commit naming the new source commit
 			await fixture.writeFile('notes.txt', 'not packed');
 			await fixture.git('add', ['notes.txt']);
-			await fixture.git('commit', ['--no-gpg-sign', '-m', 'Unpacked change']);
-			const result = await gitPublish(fixture.path, ['--version-sha']);
-			onTestFail(() => console.log(result.output));
-			expect('exitCode' in result).toBe(false);
-			expect(await remote.git('rev-parse', ['npm/version-sha-signed'])).toBe(firstPublication);
-			expect(await remote.git('cat-file', ['-p', firstPublication])).toMatch(/^gpgsig /m);
+			await fixture.git('commit', ['-m', 'Unpacked change']);
+			const updated = await gitPublish(fixture.path, ['--version-sha']);
+			onTestFail(() => console.log(updated.output));
+			expect('exitCode' in updated).toBe(false);
+			expect(await remote.git('rev-parse', ['npm/version-sha-reuse^'])).toBe(firstPublication);
+			await expectVersionShaMatchesHead();
 		});
 
 		test('publishes a version bump as a new commit', async () => {
@@ -925,11 +762,8 @@ describe('Package contents', async () => {
 			const core = await setup.readManifest('npm/version-sha-workspace-core');
 			expect(core.version).toBe(`2.0.0+sha-${shortCommit}`);
 
-			// An unrelated source commit reuses both publications and keeps their version SHAs
+			// Re-publishing the same source commit reuses both publications
 			const appCommit = await setup.remote.git('rev-parse', ['npm/version-sha-workspace-app']);
-			await setup.fixture.writeFile('notes.txt', 'not packed');
-			await setup.fixture.git('add', ['notes.txt']);
-			await setup.fixture.git('commit', ['-m', 'Unrelated change']);
 			const republished = await gitPublish(setup.fixture.getPath('packages/app'), ['--version-sha']);
 			onTestFail(() => console.log(republished.output));
 			expect('exitCode' in republished).toBe(false);
@@ -937,6 +771,7 @@ describe('Package contents', async () => {
 			expect(await setup.remote.git('rev-parse', ['npm/version-sha-workspace-app'])).toBe(appCommit);
 			expect(await setup.readManifest('npm/version-sha-workspace-app')).toStrictEqual(app);
 
+			// A new source commit creates new commits for both packages with the new version SHA
 			await setup.fixture.writeFile('packages/core/index.js', 'module.exports = 2;');
 			await setup.fixture.git('add', ['packages/core/index.js']);
 			await setup.fixture.git('commit', ['-m', 'Change core only']);
@@ -946,8 +781,11 @@ describe('Package contents', async () => {
 			const updatedShortCommit = await setup.fixture.git('rev-parse', ['--short', 'HEAD']);
 			const updatedCore = await setup.readManifest('npm/version-sha-workspace-core');
 			expect(updatedCore.version).toBe(`2.0.0+sha-${updatedShortCommit}`);
-			expect(await setup.remote.git('rev-parse', ['npm/version-sha-workspace-app'])).toBe(appCommit);
-			expect(await setup.readManifest('npm/version-sha-workspace-app')).toStrictEqual(app);
+			expect(await setup.remote.git('rev-parse', ['npm/version-sha-workspace-core^'])).toBe(coreCommit);
+			const updatedApp = await setup.readManifest('npm/version-sha-workspace-app');
+			expect(updatedApp.version).toBe(`1.0.0+sha-${updatedShortCommit}`);
+			expect(updatedApp.dependencies.core).toBe(`git+file://${setup.remote.path}#npm/version-sha-workspace-core`);
+			expect(await setup.remote.git('rev-parse', ['npm/version-sha-workspace-app^'])).toBe(appCommit);
 		});
 
 		for (const [description, version, error] of [

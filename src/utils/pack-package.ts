@@ -145,22 +145,21 @@ export const packPackage = async ({
 
 	// Write after copying, which supplies an untracked package.json, so pack hooks see the fields
 	signal.throwIfAborted();
-	const packageJson = manifestFields && await PackageJson.load(packWorktreePackageRoot);
-	// save() skips the write when nothing changed, which would leave a removed symlink missing
-	if (packageJson && Object.entries(manifestFields).some(
-		([key, value]) => packageJson.content[key] !== value,
-	)) {
+	if (manifestFields) {
 		const manifestPath = path.join(packWorktreePackageRoot, 'package.json');
-		// update() also normalizes dependency fields, so set the fields directly
-		Object.assign(packageJson.content, manifestFields);
-		// Replace a tracked symlink so the write can't leave the checkout.
-		// Writing a regular file in place keeps its mode.
-		const manifestStat = await fs.lstat(manifestPath);
+		const content = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>;
 		signal.throwIfAborted();
-		if (manifestStat.isSymbolicLink()) {
-			await fs.rm(manifestPath);
+		if (Object.entries(manifestFields).some(([key, value]) => content[key] !== value)) {
+			Object.assign(content, manifestFields);
+			// Replace a tracked symlink so the write can't leave the checkout.
+			// Writing a regular file in place keeps its mode.
+			const manifestStat = await fs.lstat(manifestPath);
+			signal.throwIfAborted();
+			if (manifestStat.isSymbolicLink()) {
+				await fs.rm(manifestPath);
+			}
+			await fs.writeFile(manifestPath, `${JSON.stringify(content, null, 2)}\n`);
 		}
-		await packageJson.save();
 	}
 
 	// Symlink node_modules so hooks have access to dependencies

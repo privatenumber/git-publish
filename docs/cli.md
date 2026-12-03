@@ -108,12 +108,7 @@ The added `version` build metadata and `gitHead` together are the version SHA.
 - The version SHA, both `version` and `gitHead`, is written to `package.json` in the isolated checkout before packing. Lifecycle hooks and build scripts that run during packing can read both fields from `package.json`, and the SHA-suffixed version from `npm_package_version`. Files built before `git-publish` runs are not rewritten.
 - A hook must not change the version. With npm, Yarn, and Bun, `git-publish` rejects a packed version that differs from the version with its SHA. pnpm drops build metadata when it packs, so with pnpm `git-publish` can't detect a script that removes the build metadata.
 - Package managers ignore build metadata when they compare versions, so the version with its SHA satisfies every range that the source version satisfies. A prerelease such as `1.2.3-a1b2c3d` would not: npm rejects it against a `^1.2.0` peer range.
-- When only the version SHA would change, `git-publish` reuses the existing publication commit, and its version SHA keeps naming the source commit it was published from. Reuse requires that:
-  - All other files are identical, and no file mode changes, including the mode of `package.json`.
-  - `package.json` gives the same `JSON.stringify` output after its version SHA fields are substituted. Formatting differences are ignored, but a change in the order of named keys is not.
-  - The existing commit's version SHA and its message name the same source commit.
-
-  Without `--fresh`, an unchanged package that meets these conditions keeps its publication commit. A build that writes the version SHA into a packed file changes that file on every source commit.
+- Without `--fresh`, re-publishing the same source commit with identical packed output reuses the existing publication commit. Publishing a new source commit writes a new publication commit whose `version` and `gitHead` name the new source commit.
 - The source version must parse as semver. node-semver normalizes forms such as `v1.2.3` to `1.2.3`. A version that does not parse, such as `1.2`, or that already has build metadata, such as `1.2.3+build.1`, is an error. So is a version with its SHA longer than node-semver's 256-character limit. A dry run reports the same error.
 
 ## JSON output

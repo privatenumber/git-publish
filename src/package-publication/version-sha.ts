@@ -41,27 +41,3 @@ export const createVersionSha = (
 		gitHead: commit,
 	};
 };
-
-/**
- * The short source commit named by a well-formed version SHA on the same
- * base version as `versionSha`, or undefined.
- */
-export const getVersionShaCommit = (
-	versionSha: VersionSha,
-	version: unknown,
-	gitHead: unknown,
-) => {
-	if (typeof version !== 'string' || typeof gitHead !== 'string') {
-		return undefined;
-	}
-	const parsed = semver.parse(version);
-	if (!parsed || parsed.build.length !== 1 || parsed.version !== versionSha.version.split('+')[0]) {
-		return undefined;
-	}
-	const shortCommit = /^sha-([\da-f]{4,})$/.exec(parsed.build[0]!)?.[1];
-	return shortCommit
-		&& /^(?:[\da-f]{40}|[\da-f]{64})$/.test(gitHead)
-		&& gitHead.startsWith(shortCommit)
-		? shortCommit
-		: undefined;
-};
