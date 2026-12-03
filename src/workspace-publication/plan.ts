@@ -7,7 +7,6 @@ import { findWorkspacePackages, type Workspace, type WorkspacePackage } from './
 import { createInstallGraph } from './install-graph.ts';
 import { selectRoots, type RootSelection } from './select-roots.ts';
 import { readPlainRangesPolicy } from './link-policy.ts';
-import { createCatalogResolver } from './catalogs.ts';
 import { assignBranches } from './assign-branches.ts';
 
 export type WorkspacePublicationNode = PublishGraphNode & {
@@ -180,7 +179,6 @@ export const planWorkspacePublication = async ({
 		packages: candidates,
 	}, roots, {
 		policy: { plainRanges },
-		resolveSpecification: await createCatalogResolver(packageManager, workspace, candidates),
 	});
 	const publicRoot = selected.selection === 'public-root';
 	if (publicRoot && graph.nodes.length === 1 && graph.peers.length === 0) {
