@@ -82,26 +82,6 @@ export const preparePackagePublication = async ({
 			manifest.version = versionSha.version;
 			manifest.gitHead = versionSha.gitHead;
 		}
-		for (const { key, field } of [
-			...dependencyEdges,
-			...peers.map(peer => ({
-				key: peer.key,
-				field: 'peerDependencies' as const,
-			})),
-		]) {
-			if (Object.hasOwn(manifest[field] ?? {}, key)) {
-				continue;
-			}
-			if (field === 'optionalDependencies' && Object.hasOwn(manifest.dependencies ?? {}, key)) {
-				throw new Error(`Package ${stringify(packageName)} removes optionalDependencies ${stringify(key)} during packing while it remains in dependencies.`);
-			}
-			for (const other of ['dependencies', 'optionalDependencies', 'peerDependencies'] as const) {
-				if (Object.hasOwn(manifest[other] ?? {}, key)
-					&& !Object.hasOwn(sourceManifest[other] ?? {}, key)) {
-					throw new Error(`Package ${stringify(packageName)} moves ${stringify(key)} from ${field} to ${other} during packing. Pack hooks may remove internal dependencies but not move them.`);
-				}
-			}
-		}
 		validatePackedManifest(packageName, manifest, dependencyEdges, peers, validationContext);
 		for (const edge of dependencyEdges) {
 			const field = manifest[edge.field];

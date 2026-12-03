@@ -32,58 +32,6 @@ type PackedEntry = {
 	mark: number;
 	mode: string;
 	size: number;
-	target?: string;
-};
-
-const validateSymlinks = (entries: ReadonlyMap<string, PackedEntry>) => {
-	const symlinks = new Map<string, string>();
-	for (const [name, entry] of entries) {
-		if (entry.target !== undefined) {
-			const key = name.toLowerCase();
-			if (symlinks.has(key)) {
-				throw new Error(`Invalid packed path: ${JSON.stringify(name)} -> ${JSON.stringify(entry.target)}`);
-			}
-			symlinks.set(key, entry.target);
-		}
-	}
-	for (const [name, entry] of entries) {
-		if (entry.target === undefined) {
-			continue;
-		}
-		const lexical = path.posix.normalize(path.posix.join(path.posix.dirname(name), entry.target));
-		if (path.posix.isAbsolute(entry.target) || /[\0\\:]/.test(entry.target) || lexical === '..' || lexical.startsWith('../') || lexical.split('/').some(part => part.toLowerCase() === '.git')) {
-			throw new Error(`Invalid packed path: ${JSON.stringify(name)} -> ${JSON.stringify(entry.target)}`);
-		}
-		const resolved = path.posix.dirname(name).split('/').filter(part => part !== '.');
-		const pending = entry.target.split('/').reverse();
-		let links = 0;
-		while (pending.length > 0) {
-			const part = pending.pop()!;
-			if (!part || part === '.') {
-				continue;
-			}
-			if (part === '..') {
-				if (resolved.length === 0) {
-					throw new Error(`Invalid packed path: ${JSON.stringify(name)} -> ${JSON.stringify(entry.target)}`);
-				}
-				resolved.pop();
-				continue;
-			}
-			if (part.toLowerCase() === '.git') {
-				throw new Error(`Invalid packed path: ${JSON.stringify(name)} -> ${JSON.stringify(entry.target)}`);
-			}
-			resolved.push(part);
-			const target = symlinks.get(resolved.join('/').toLowerCase());
-			if (target !== undefined) {
-				links += 1;
-				if (links > 40 || path.posix.isAbsolute(target)) {
-					throw new Error(`Invalid packed path: ${JSON.stringify(name)} -> ${JSON.stringify(entry.target)}`);
-				}
-				resolved.pop();
-				pending.push(...target.split('/').reverse());
-			}
-		}
-	}
 };
 
 export const importTarball = async ({
@@ -125,8 +73,6 @@ export const importTarball = async ({
 			{ signal },
 		);
 		let nextMark = 0;
-		let originalManifest: { mark: number;
-			size: number; } | undefined;
 		// The await below observes failures; handle early rejection while the generator is suspended.
 		extraction.catch(() => {});
 		try {
@@ -142,7 +88,7 @@ export const importTarball = async ({
 				}
 				if (header.type === 'link') {
 					const source = packedPath(header.linkname ?? '');
-					const linked = source === 'package.json' ? originalManifest : entries.get(source);
+					const linked = entries.get(source);
 					if (!name || !linked) {
 						throw new Error(`Invalid packed hard link: ${JSON.stringify(name)} -> ${JSON.stringify(source)}`);
 					}
@@ -159,16 +105,6 @@ export const importTarball = async ({
 					throw new Error(`Unsupported packed entry: ${JSON.stringify(name)} (${header.type})`);
 				}
 				const manifest = name === 'package.json' ? await buffer(entry) : undefined;
-				if (manifest) {
-					nextMark += 1;
-					originalManifest = {
-						mark: nextMark,
-						size: manifest.length,
-					};
-					yield `blob\nmark :${originalManifest.mark}\ndata ${manifest.length}\n`;
-					yield manifest;
-					yield '\n';
-				}
 				const content = header.type === 'symlink'
 					? Buffer.from(header.linkname ?? '')
 					: (manifest ? rewriteManifest(manifest) : undefined);
@@ -192,7 +128,6 @@ export const importTarball = async ({
 					mark,
 					mode,
 					size,
-					target: header.type === 'symlink' ? (header.linkname ?? '') : undefined,
 				});
 			}
 			await extraction;
@@ -201,7 +136,6 @@ export const importTarball = async ({
 			// Preserve any entry-processing error while waiting for extraction to stop.
 			await extraction.catch(() => {});
 		}
-		validateSymlinks(entries);
 		sortedEntries = [...entries].sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
 		yield `commit ${ref}\ncommitter git-publish <bot@git-publish> 0 +0000\ndata 0\n\ndeleteall\n`;
 		for (const [name, entry] of sortedEntries) {

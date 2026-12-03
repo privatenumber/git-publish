@@ -132,7 +132,6 @@ export const publishWorkspaceClosure = async ({
 					installSpecifiers,
 					validationContext: {
 						from: node.package.dir,
-						root: plan.kind === 'workspace' ? plan.rootDirectory : repositoryPath,
 						packageManager,
 						targets,
 					},
