@@ -1,6 +1,6 @@
 # Version SHA
 
-`--version-sha` records the source commit in each published `package.json`. The version gets semver build metadata, `1.2.3+sha-<short>`, and `gitHead` gets the full source SHA. A package whose packed output didn't change keeps its previous publication commit and its previous version SHA, so in publication commits that git-publish created, the version SHA names the source commit in the commit message.
+`--version-sha` records the source commit in each published `package.json`. The version gets semver build metadata, `1.2.3+sha-<short>`, and `gitHead` gets the full source SHA. Re-publishing the same source commit with identical packed output reuses the previous publication commit; publishing a new source commit writes a new commit whose `version` and `gitHead` name that source commit.
 
 ## Decision: build metadata, not a prerelease
 
@@ -40,7 +40,7 @@ The hook column shows both `npm_package_version` and `require('./package.json').
 
 After packing, npm, Yarn, and Bun must produce exactly the version with its SHA. For pnpm, git-publish also accepts that version without its build metadata. Any other packed version fails the publication. The pnpm exception has a limit: pnpm strips the metadata after it reads the manifest, so git-publish can't tell pnpm's stripping from a lifecycle script that removed the build metadata. In both cases git-publish sets the version SHA again, but a build output that embedded the version without its SHA keeps that version.
 
-## Decision: the source commit, with reuse that ignores the version SHA
+## Decision: the source commit, with exact-tree commit reuse
 
 The version SHA names the commit that was checked out and packed (HEAD), not the last commit that touched the package's directory.
 
@@ -48,13 +48,17 @@ The version SHA names the commit that was checked out and packed (HEAD), not the
 - **A directory SHA is wrong in shallow clones.** CI checkouts often fetch one commit. `git log -1 -- <dir>` then returns the shallow boundary commit for every directory.
 - **Precedent embeds the built commit.** Lerna canaries ([make-canary-version.ts at v10.1.3](https://github.com/lerna/lerna/blob/v10.1.3/libs/commands/publish/src/lib/make-canary-version.ts)), Angular snapshot builds, and React canaries ([build-all-release-channels.js at e04279e](https://github.com/facebook/react/blob/e04279e76e2703ceb0d99c3599f0b74f01770dd4/scripts/rollup/build-all-release-channels.js#L24-L47)) use the current commit. Changesets snapshots use it only when the configured template asks for `{commit}` ([assemble-release-plan at 9a035ec](https://github.com/changesets/changesets/blob/9a035ec36045aeb6141dd0bbac9ab9e3c69ac0bc/packages/assemble-release-plan/src/index.ts#L37-L106)). pkg.pr.new `--previewVersion` uses HEAD and falls back to the CI workflow's SHA ([cli/index.ts at 907d6cf](https://github.com/stackblitz-labs/pkg.pr.new/blob/907d6cf9984ef144b89e96a1903496c337c0f26e/packages/cli/index.ts#L462-L466)). A search of public code found no tool that records a directory's last change in the version. That is a null result, not proof that none exists.
 
-A HEAD version SHA alone would change every package's `package.json` on every source commit. git-publish reuses the branch tip when the packed tree is unchanged, so every unchanged package would then get a new commit and a new install specifier on every publish. To keep reuse, the comparison with the tip ignores the version SHA: if the tip has a version SHA and the new tree differs only in `version` and `gitHead`, git-publish keeps the tip, including its old version SHA. The tip's version SHA and commit message both name the earlier source commit, and that commit produced the same output. git-publish only reuses a tip whose version SHA is well formed (`sha-` and lowercase hex on the same base version, and a full-SHA `gitHead` that starts with that hex), whose `package.json` file mode is unchanged, and whose commit message names the same short commit as its version SHA.
+Commit reuse uses the same exact-tree check (`newTree === parentTree`) with `--version-sha` as without it. Re-publishing the same source commit reuses the existing publication commit. Publishing a new source commit writes a new commit whose `version` and `gitHead` name the new source commit.
 
-The message check matters because a `version` with a `+sha-…` suffix doesn't prove that `--version-sha` wrote it. A review reproduced this case: a publication made without the flag, whose `prepack` hook copied a prebuilt artifact's real provenance into `version` and `gitHead`. Without the message check, a later run with `--version-sha` reused that commit, and its version SHA named a different source commit than its message. The check applies to both reuse paths, the exact-tree match and a difference only in the version SHA.
+### Revised decision: removed SHA-ignoring commit reuse
 
-The comparison parses both `package.json` files and compares their `JSON.stringify` output, with the tip's `version` and `gitHead` put into the new manifest. So with `--version-sha`, a change that only reformats `package.json` also keeps the tip, while without the flag the byte difference creates a new commit. That is accepted, because consumers read the same JSON either way. A change in the order of named keys is not ignored, because `JSON.stringify` keeps insertion order for them, so it creates a new commit. Array-index keys, the canonical decimal strings from `"0"` through `"4294967294"`, are always serialized in numeric order, so their order is ignored. Keys such as `"01"` keep insertion order. The commit subject is read with `--no-show-signature` and `--encoding=UTF-8`, so the user's `log.showSignature` and `i18n.logOutputEncoding` settings don't change it. A byte-exact comparison would need extra code to read the parent blob's exact bytes, because the repository's output helper trims command output.
+An earlier design added ~87 lines (`getVersionShaOnlyChange`, `namesSourceCommit`, `canReuseParent`, and `getVersionShaCommit`) running `git diff-tree`, `git cat-file`, and `git log` to reuse the previous publication commit across different source commits when only `package.json`'s `version` and `gitHead` changed. That heuristic was removed because its main motivation no longer holds:
 
-A package whose pack-time build reads the manifest with the version SHA and embeds the full version gets a new commit on every source commit, because its output really changes. A build that reads another manifest or embeds only the base version doesn't. Prebuilt files that are copied into the checkout are not rewritten, so they keep whatever version they were built with.
+- **Moving branch URLs stopped cascading.** Before [PR #126](https://github.com/privatenumber/git-publish/pull/126) ([branch-channel.md](./branch-channel.md)), install specifiers pinned each dependency's commit hash, so a new commit on an unchanged package changed its install specifier and cascaded new commits into every dependent package. After PR #126, install specifiers use branch names, so a new commit on one package does not change any dependent's manifest.
+- **Bundled CLIs change `dist/` anyway.** The primary use case for `--version-sha` is CLIs (such as `cleye` consumers) that inline `package.json`'s `version` into `dist/` at pack time so `--version` identifies the source commit. Those packages change `dist/` on every source commit, so the `package.json`-only reuse heuristic never fired for them.
+- **Exact-tree reuse still covers re-publishes.** Re-publishing the same source commit still hits `newTree === parentTree` and reuses the existing commit, without maintaining tree-diffing, manifest-substitution, and commit-subject parsing logic.
+
+Revisit this decision if non-bundling monorepos using `--version-sha` need SHA-ignoring commit reuse to avoid creating new publication commits for unchanged packages on every source commit.
 
 **Cost.** The rejected directory lookup was measured too, so cost was not the reason to reject it. On Fri Nov 20 2026 (macOS, Git 2.54.0), a loop ran `git log -1 --format=%H HEAD -- <dir>` for each directory under `packages/` in local clones without a commit-graph:
 
@@ -63,7 +67,7 @@ A package whose pack-time build reads the manifest with the version SHA and embe
 | [vercel/ai](https://github.com/vercel/ai) | 8,578 | 80 | 1,421 ms | 57 ms |
 | [anomalyco/opencode](https://github.com/anomalyco/opencode) | 22,597 | 33 | 885 ms | 118 ms |
 
-Packing one package takes seconds, so this would be small in comparison. The reuse check that ignores the version SHA is cheaper. With a version SHA and an existing tip, a changed tree costs one tree diff. Only when `package.json` is the only changed entry does git-publish also read one blob. It reads the tip's commit subject only for a candidate that passed the tree checks, including an exact tree match.
+Packing one package takes seconds, so this would be small in comparison. Exact-tree reuse (`newTree === parentTree`) needs only the parent commit's tree OID, which `preparePackagePublication` already resolves.
 
 ## Rejected alternatives
 
