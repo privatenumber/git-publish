@@ -12,7 +12,7 @@ Yarn 2 and 3 were released on [2020-01-24](https://yarnpkg.com/blog/release/2.0)
 
 ## Packing and the publication graph
 
-The publication graph is planned from source manifests. The planner resolves `catalog:` entries for pnpm, Yarn, and Bun before deciding whether they point at workspace packages; see [workspace dependency resolution](./workspace-dependency-resolution.md#which-entries-are-internal). After packing, runtime and peer edges removed by pack hooks are dropped from the pushed closure and install sets. pnpm exposes [`beforePacking`](https://pnpm.io/pnpmfile), and Yarn exposes [`beforeWorkspacePacking`](https://yarnpkg.com/api/plugin-pack/interface/Hooks).
+The publication graph is planned from source manifests; see [workspace dependency resolution](./workspace-dependency-resolution.md#which-entries-are-internal). Internal `catalog:` resolution was removed because catalogs are used to align external dependencies, which pnpm, Yarn, and Bun still resolve natively during `pack`. After packing, runtime and peer edges removed by pack hooks are dropped from the pushed closure and install sets. pnpm exposes [`beforePacking`](https://pnpm.io/pnpmfile), and Yarn exposes [`beforeWorkspacePacking`](https://yarnpkg.com/api/plugin-pack/interface/Hooks).
 
 Known limits:
 

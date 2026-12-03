@@ -129,11 +129,10 @@ export const findWorkspacePackageDirectory = (
 export const createPublishGraph = (
 	workspace: Workspace,
 	roots: string[],
-	{ policy, resolveSpecification }: {
+	{ policy }: {
 		policy: {
 			plainRanges: boolean;
 		};
-		resolveSpecification?: (from: WorkspacePackage, key: string, specification: string) => string;
 	},
 ): PublishGraph => {
 	const rootNames = new Set(roots);
@@ -266,8 +265,7 @@ export const createPublishGraph = (
 				if (typeof specification !== 'string') {
 					continue;
 				}
-				const resolved = resolveSpecification?.(current, key, specification) ?? specification;
-				const target = resolveEdge(current, key, resolved, false);
+				const target = resolveEdge(current, key, specification, false);
 				if (!target) {
 					continue;
 				}
@@ -275,7 +273,7 @@ export const createPublishGraph = (
 					key,
 					field,
 					target,
-					specification: resolved,
+					specification,
 				});
 				visit(byName.get(target)![0]!, role);
 			}
@@ -285,10 +283,9 @@ export const createPublishGraph = (
 			if (typeof specification !== 'string') {
 				continue;
 			}
-			const resolved = resolveSpecification?.(current, key, specification) ?? specification;
-			const isWorkspaceProtocol = resolved.startsWith('workspace:');
+			const isWorkspaceProtocol = specification.startsWith('workspace:');
 			const optional = current.packageJson.peerDependenciesMeta?.[key]?.optional === true;
-			const target = resolveEdge(current, key, resolved, true);
+			const target = resolveEdge(current, key, specification, true);
 			if (target === undefined && !isWorkspaceProtocol) {
 				if (byName.has(key)) {
 					pendingPeers.push({
