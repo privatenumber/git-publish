@@ -59,7 +59,7 @@ export const loadPublishBranches = async (
 		}
 		return references;
 	};
-	const separateConflictLookup = mode === 'normal' && fetchRemoteName !== pushRemoteName;
+	const separateConflictLookup = mode === 'normal' && publishRemote.historyUrl !== publishRemote.pushUrl;
 	const references = mode === 'normal'
 		? await listReferences(fetchRemoteName, publishRemote.historyUrl, separateConflictLookup ? 'heads' : 'both')
 		: await listReferences(pushRemoteName, publishRemote.pushUrl, mode === 'lease' ? 'both' : 'conflicts');

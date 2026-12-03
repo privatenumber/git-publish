@@ -873,7 +873,7 @@ exec "${npmPath}" "$@"
 		return fixture;
 	};
 
-	test('batches history and selector-conflict lookups separately for distinct remote names', async () => {
+	test('batches history and selector-conflict lookups into one ls-remote when fetch and push URLs match', async () => {
 		await using batchRemote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createChainWorkspace('batch', batchRemote.path);
 		const packagePath = fixture.getPath('packages/adapter');
@@ -892,6 +892,43 @@ exec '${gitPath}' "$@"
 			PATH: `${commands.path}${path.delimiter}${process.env.PATH}`,
 		};
 		const branches = ['core', 'broker', 'adapter'].map(name => `npm/batch-@test/${name}`);
+		const expectedReferences = branches.flatMap(branch => [
+			`refs/heads/${branch}`,
+			`refs/${branch}`,
+			`refs/tags/${branch}`,
+			`refs/remotes/${branch}`,
+			`refs/remotes/${branch}/HEAD`,
+		]);
+		const batched = await gitPublish(packagePath, [], environment);
+		expect('exitCode' in batched).toBe(false);
+		const log = await fs.readFile(callsPath, 'utf8');
+		const calls = log.trim().split('\n');
+		expect(calls[0]).toBe(['ls-remote', '--refs', 'publish-source', ...expectedReferences].join(' '));
+		expect(calls).toHaveLength(3);
+		expect(calls[1]).toMatch(/^fetch .* publish-source /);
+		expect(calls[2]).toMatch(/^push .* --no-verify publish /);
+	});
+
+	test('batches history and selector-conflict lookups separately when history and push URLs differ', async () => {
+		await using batchRemote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createChainWorkspace('batch-split', pathToFileURL(batchRemote.path).href);
+		await fixture.git('config', ['remote.origin.pushurl', batchRemote.path]);
+		const packagePath = fixture.getPath('packages/adapter');
+		const first = await gitPublish(packagePath);
+		expect('exitCode' in first).toBe(false);
+		const gitPath = path.resolve(await which('git'));
+		const callsPath = fixture.getPath('git-calls');
+		await using commands = await createFixture({
+			git: `#!/bin/sh
+case "$1" in ls-remote|fetch|push) printf '%s\n' "$*" >> '${callsPath}';; esac
+exec '${gitPath}' "$@"
+`,
+		});
+		await fs.chmod(commands.getPath('git'), 0o755);
+		const environment = {
+			PATH: `${commands.path}${path.delimiter}${process.env.PATH}`,
+		};
+		const branches = ['core', 'broker', 'adapter'].map(name => `npm/batch-split-@test/${name}`);
 		const heads = branches.map(branch => `refs/heads/${branch}`);
 		const conflicts = branches.map(branch => [
 			`refs/${branch}`,
@@ -942,7 +979,7 @@ exec '${npmPath}' "$@"
 			expect(result.output).toContain(`Remote ref "${tag}" conflicts with publish branch "${branch}"`);
 			expect(result.output).toContain('A package manager can resolve this ref instead of the branch');
 		}
-		expect(await fixture.readFile('git-calls', 'utf8')).toBe('lookup\nlookup\nlookup\n');
+		expect(await fixture.readFile('git-calls', 'utf8')).toBe('lookup\nlookup\n');
 		expect(await remote.git('for-each-ref', ['--format=%(refname)'])).toBe(tag);
 	});
 
