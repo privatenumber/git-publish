@@ -1,6 +1,6 @@
 import path from 'node:path';
 import semver from 'semver';
-import type { PackageJson } from '@npmcli/package-json';
+import type { PackageJson } from '../utils/package-json.ts';
 import type { PackageManager } from '../utils/detect-package-manager.ts';
 import type { WorkspacePublicationPlan } from '../workspace-publication/plan.ts';
 import { parseWorkspaceSpecification, type PublishGraphEdge, type WorkspacePeer } from '../workspace-publication/graph.ts';

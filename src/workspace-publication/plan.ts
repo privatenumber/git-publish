@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PackageJson } from '@npmcli/package-json';
+import type { PackageJson } from '../utils/package-json.ts';
 import { renderPackageBranch, validatePublishBranch } from '../package-publication/branch.ts';
 import type { PackageManager } from '../utils/detect-package-manager.ts';
 import { createPublishGraph, type PublishGraphNode, type WorkspacePeer } from './graph.ts';
