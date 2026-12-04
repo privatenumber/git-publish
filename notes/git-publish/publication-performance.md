@@ -137,7 +137,7 @@ Counts traced with a `git` wrapper on `PATH` on Tue Nov 24 2026, before (`59bd48
 
 ## Consequences for workspaces
 
-- git-publish packs strictly from the committed source snapshot plus whatever each package's `prepack` or `prepare` hook produces in the isolated checkout ([`pack-package.ts`](../../src/utils/pack-package.ts)). Untracked and gitignored files from the source checkout are not copied. When a package's `prepack` hook resolves internal workspace build dependencies through the source checkout's symlinked `node_modules`, a workspace build before publishing is still required so those `node_modules` targets are built.
+- git-publish stages matching untracked build files from the source checkout into the isolated checkout with `COPYFILE_EXCL | COPYFILE_FICLONE` before running each package's `prepack` or `prepare` hook ([`stage-untracked-files.ts`](../../src/utils/stage-untracked-files.ts), [`pack-package.ts`](../../src/utils/pack-package.ts)). This supports pre-built monorepo workflows (`pnpm -r build && npx git-publish`) without duplicating per-package builds in `prepack`, and when a `prepack` hook resolves internal workspace build dependencies through the source checkout's symlinked `node_modules`, a workspace build before publishing keeps those targets built.
 
 ## Limitations
 

@@ -14,7 +14,7 @@ The isolated repository is a [non-bare clone without checkout](../../src/publish
 
 ## Source snapshot
 
-**Decision.** git-publish packs strictly from one committed source snapshot, captured once at startup, plus whatever package lifecycle scripts (`prepack` / `prepare`) produce in the isolated checkout. Untracked and gitignored files from the live working directory are not copied. `engines.node` remains `^22.22.2 || ^24.15.0 || >=26.0.0` (the bundled `cleye` beta declares `>=22.22.2`). Revised 2026-12-04 (removing `npm-packlist`, `@npmcli/package-json`, and `@npmcli/map-workspaces`). Earlier 2026-11-14 measurements used npm 12.2.2 (npm-packlist 11.3.0), pnpm 12.18.0, Yarn 4.18.1, Bun 1.4.4, and Git 2.54.0. Yarn 1.22.22 was also tested historically, but is no longer supported for publishing.
+**Decision.** git-publish packs from one committed source snapshot, captured once at startup, stages untracked regular files from the live package directory using a lightweight zero-runtime-dep helper ([`stage-untracked-files.ts`](../../src/utils/stage-untracked-files.ts)), and then runs the package manager's `pack` command (including `prepack` / `prepare`). `engines.node` is `>=22.1.0` (the highest Node API used is `URL.parse`, added in Node 22.1.0). Revised 2026-12-04 (replacing `npm-packlist` with `micromatch`, bundled `ignore`, `git ls-files`, and `COPYFILE_EXCL | COPYFILE_FICLONE`). Earlier 2026-11-14 measurements used npm 12.2.2 (npm-packlist 11.3.0), pnpm 12.18.0, Yarn 4.18.1, Bun 1.4.4, and Git 2.54.0. Yarn 1.22.22 was also tested historically, but is no longer supported for publishing.
 
 ### Captured commit
 
@@ -27,17 +27,17 @@ The isolated repository is a [non-bare clone without checkout](../../src/publish
 - Package manager detection reads the live checkout, including ignored lockfiles.
 - Package paths and their `package.json` must exist in the committed snapshot and resolve inside the isolated checkout; symlinks that escape it or uncommitted packages are rejected before packing.
 
-### Revised decision: removed untracked-file copying
+### Revised decision: lightweight untracked-file staging without `npm-packlist`
 
-Earlier revisions copied untracked and gitignored files from the live working directory into the isolated checkout before running pack hooks, using `npm-packlist`, `@npmcli/package-json`, `@npmcli/map-workspaces`, and a fake Arborist node stub in [`pack-package.ts`](../../src/utils/pack-package.ts).
+Earlier revisions copied untracked files via `npm-packlist`, `@npmcli/package-json`, `@npmcli/map-workspaces`, and a fake Arborist node stub in [`pack-package.ts`](../../src/utils/pack-package.ts). [#148](https://github.com/privatenumber/git-publish/pull/148) removed that stack, but pre-building a monorepo (`pnpm -r build && npx git-publish`) without per-package `prepack` hooks is a core workflow we want to support.
 
-Untracked-file copying was removed because:
+Because the package manager's `pack` command runs immediately after staging and is the source of truth for the final tarball, [`stage-untracked-files.ts`](../../src/utils/stage-untracked-files.ts) covers the three selection modes with zero new runtime dependencies:
 
-- It pulled in three heavy npm-internal runtime dependencies (`npm-packlist`, `@npmcli/package-json`, `@npmcli/map-workspaces`), two hand-written `.d.ts` files, and ~80 lines of stub/copy code solely to support pre-built untracked output outside `prepack` / `prepare`.
-- It mixed uncommitted working-directory state into a commit-based snapshot, breaking reproducible builds from `sourceCommitId`.
-- It applied npm's file-list rules across every package manager even where Yarn and Bun disagreed (for example, Bun omits an untracked `main` outside `files`).
+- **`package.json` has `"files"`:** walks the package directory (skipping `.git`, `node_modules`, symlinks, and non-matching subtrees) and stages regular files matching positive `files` entries (with `micromatch`, already a runtime dependency) plus `main` and `bin` entry points.
+- **No `"files"`, and `.npmignore` exists:** walks the package directory (skipping `.git`, `node_modules`, and symlinks) and stages regular files not ignored by `.npmignore` (including nested `.npmignore` files), using `ignore` bundled from `devDependencies` via `pkgroll`.
+- **No `"files"` and no `.npmignore`:** stages regular files listed by `git ls-files --others --exclude-standard -z` inside the package directory.
 
-Packages now build generated output in `prepack` or `prepare` (or commit it), matching reproducible registry publishing. See [No copying untracked or gitignored files from the working directory](./non-goals.md#no-copying-untracked-or-gitignored-files-from-the-working-directory).
+Each staged file is copied with `COPYFILE_EXCL | COPYFILE_FICLONE` (plus `fs.chmod` to preserve mode) after `lstat`-checking destination ancestor directories: `COPYFILE_EXCL` guarantees committed files are never overwritten, and `COPYFILE_FICLONE` uses instant copy-on-write reflinks where supported with automatic fallback to regular copy. Uncommitted packages are still rejected because `package.json` must exist in the committed snapshot. See [No `npm-packlist` / Arborist dependency for untracked file staging](./non-goals.md#no-npm-packlist--arborist-dependency-for-untracked-file-staging).
 
 ### Historical measurements and rejected untracked-copy alternatives
 

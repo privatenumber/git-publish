@@ -44,18 +44,16 @@ After the push, `git-publish` prints one install command per selected package, e
 
 ## Preparing packages
 
-Install the repository's dependencies before publishing so the package manager can resolve [`workspace:` references](https://pnpm.io/workspaces#workspace-protocol-workspace) and run package hooks. `git-publish` does not run a `build` script on its own and does not copy untracked or gitignored files from the working directory.
+Install the repository's dependencies before publishing so the package manager can resolve [`workspace:` references](https://pnpm.io/workspaces#workspace-protocol-workspace) and run package hooks. `git-publish` does not run a `build` script on its own.
 
-Each published package must either commit its published files or produce them in a lifecycle script (`prepack` or `prepare`). If packages need custom preparation, add or adjust their `prepack` scripts in your fork and commit the manifest and source changes before publishing.
-
-If a package's `prepack` hook imports a sibling workspace package's built output through `node_modules`, run the workspace build first so the source checkout's `node_modules` contains those built dependencies. For example, in a pnpm monorepo with a root `build` script and a remote named `fork` pointing to your fork:
+If packages do not build in `prepack` or `prepare`, run the workspace build before `git-publish`. Untracked build output (such as gitignored `dist/` matching `package.json` `files` or not excluded by `.npmignore`) is staged into the isolated checkout with copy-on-write before each package packs, without overwriting committed files. For example, in a pnpm monorepo with a root `build` script and a remote named `fork` pointing to your fork:
 
 ```sh
 # From the repository root
 pnpm install
-pnpm build
+pnpm -r build
 cd packages/my-lib
 git-publish --remote fork
 ```
 
-Package hooks run in an isolated checkout of the committed snapshot that is cleaned between packages. Untracked files from the source checkout are not copied. Hooks of different packages may run at the same time.
+Package hooks run in an isolated checkout of the committed snapshot (with staged untracked build files) that is cleaned between packages. Hooks of different packages may run at the same time.

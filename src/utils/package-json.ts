@@ -3,6 +3,8 @@ export type PackageJson = {
 	version?: string;
 	private?: boolean;
 	files?: string[];
+	main?: string;
+	bin?: string | Partial<Record<string, string>>;
 	gitHead?: string;
 	workspaces?: unknown;
 	scripts?: Partial<Record<string, string>>;

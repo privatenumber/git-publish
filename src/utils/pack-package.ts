@@ -4,6 +4,7 @@ import type { Options as SpawnOptions } from 'nano-spawn';
 import type { PackageManager } from './detect-package-manager.ts';
 import { getStdout } from './get-stdout.ts';
 import { spawnAbortable } from './spawn-abortable.ts';
+import { stageUntrackedFiles } from './stage-untracked-files.ts';
 
 const hasErrorCode = (error: unknown, ...codes: string[]): boolean => (
 	typeof error === 'object'
@@ -76,6 +77,11 @@ export const packPackage = async ({
 		throw error;
 	}
 	await fs.mkdir(packDestinationDirectory, { recursive: true });
+	await stageUntrackedFiles({
+		cwd,
+		packWorktreePackageRoot,
+		signal,
+	});
 
 	// Write before packing so pack hooks see the updated fields
 	signal.throwIfAborted();

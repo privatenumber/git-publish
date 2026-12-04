@@ -27,7 +27,7 @@ Add your build command to the [`prepack`](https://docs.npmjs.com/cli/v11/using-n
 }
 ```
 
-`git-publish` packs strictly from the captured commit snapshot in an isolated checkout; untracked and gitignored files in your working directory are not copied. Lifecycle hooks (`prepack`, `prepare`) run in that isolated checkout and can generate or modify files before packing. For workspace builds and custom hooks in a fork, see [Preparing packages](./monorepos.md#preparing-packages).
+You can also run the build before `git-publish`. Before running the package manager's pack command, `git-publish` stages untracked regular files (including gitignored build output) from your working directory into the isolated checkout using `package.json` `files` (plus `main` and `bin`), `.npmignore`, or `git ls-files --others --exclude-standard`, without overwriting committed files. The package manager then runs lifecycle hooks (`prepack`, `prepare`) and applies its own pack rules. Clean stale output as part of your build, for example with `pkgroll --clean-dist`. For workspace builds and custom hooks in a fork, see [Preparing packages](./monorepos.md#preparing-packages).
 
 After lifecycle hooks run, `git-publish` checks each positive `files` entry against the packed package. If an entry matches no packed file or directory, it warns and still publishes. That usually means the build did not run or the entry is wrong.
 

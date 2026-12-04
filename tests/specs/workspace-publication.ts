@@ -252,6 +252,42 @@ check();
 		expect(filesInTree).not.toContain('packages/a/dist/index.js');
 	});
 
+	test('stages pre-built gitignored dist across workspace packages without prepack hooks', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\n',
+			'package.json': JSON.stringify({
+				name: 'root',
+				private: true,
+			}),
+			'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+			'packages/core/package.json': JSON.stringify({
+				name: 'core',
+				version: '1.0.0',
+				files: ['dist'],
+			}),
+			'packages/app/package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				files: ['dist'],
+				dependencies: { core: 'workspace:*' },
+			}),
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fs.mkdir(fixture.getPath('packages/core/dist'));
+		await fixture.writeFile('packages/core/dist/index.js', 'export const core = 1;');
+		await fs.mkdir(fixture.getPath('packages/app/dist'));
+		await fixture.writeFile('packages/app/dist/index.js', 'export const app = 2;');
+
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.output));
+		expect('exitCode' in result).toBe(false);
+		expect(await remote.git('show', ['npm/snapshot-core:dist/index.js'])).toBe('export const core = 1;');
+		expect(await remote.git('show', ['npm/snapshot-app:dist/index.js'])).toBe('export const app = 2;');
+	});
+
 	test('reads ignored pnpm configuration when planning workspace links', async () => {
 		await using remote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createGitFixture({

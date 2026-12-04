@@ -9,7 +9,7 @@ This skill covers publishing npm packages to Git branches with git-publish and i
 
 ## Publish
 
-Preconditions: run inside a Git repository with a clean tracked working tree (`git status --porcelain --untracked-files=no` is empty); git-publish packs strictly from the committed source snapshot plus whatever `prepack` or `prepare` scripts generate in the isolated checkout. Untracked and gitignored files in the working directory are not copied, so commit edits the user wants included and ensure generated output is produced by `prepack` or `prepare` (or committed). Install the repository's dependencies first.
+Preconditions: run inside a Git repository with a clean tracked working tree (`git status --porcelain --untracked-files=no` is empty); git-publish packs the committed source, so uncommitted or stashed edits are not published. Commit edits the user wants included. Install the repository's dependencies first, and run the build when the package's `prepack` does not build. Untracked and gitignored build output matching `package.json` `files` (plus `main` and `bin`), `.npmignore`, or Git's non-ignored untracked files is staged into the isolated checkout without overwriting committed files.
 
 | Goal | Command |
 | --- | --- |
@@ -64,7 +64,7 @@ For a private repository, the installing machine needs Git access to it (for Git
 | `not valid semver` or `already has build metadata` | With `--version-sha`, the source version is not valid semver, already has `+...` build metadata, or would exceed node-semver's 256-character limit with the version SHA added. Fix the source `version`. |
 | `changed the version` | With `--version-sha`, the packed version differs from the version with its SHA. Either a lifecycle script rewrote `version`, or the package manager's pack configuration packs a different manifest, such as pnpm `publishConfig.directory`. Stop the script from changing `version`, or publish without `--version-sha`. |
 | `push URLs` | Every publication needs one push destination. Use separate remotes or `--remote <url>`, and run once per destination. |
-| `"files" lists paths that were not published` (warning) | The build did not run during packing or the entry is wrong. Add a `prepack` build script or fix `files`. |
+| `"files" lists paths that were not published` (warning) | The build did not run or the entry is wrong. Build before publishing, add a `prepack` build script, or fix `files`. |
 
 ## Report problems
 
