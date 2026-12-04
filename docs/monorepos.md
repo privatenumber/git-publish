@@ -44,11 +44,9 @@ After the push, `git-publish` prints one install command per selected package, e
 
 ## Preparing packages
 
-Install the repository's dependencies before publishing so the package manager can resolve [`workspace:` references](https://pnpm.io/workspaces#workspace-protocol-workspace) and run package hooks. `git-publish` does not run a `build` script on its own and does not copy untracked or gitignored files from the working directory.
+Install the repository's dependencies before publishing so the package manager can resolve [`workspace:` references](https://pnpm.io/workspaces#workspace-protocol-workspace) and run package hooks. `git-publish` does not run a `build` script on its own.
 
-Each published package must either commit its published files or produce them in a lifecycle script (`prepack` or `prepare`). If packages need custom preparation, add or adjust their `prepack` scripts in your fork and commit the manifest and source changes before publishing.
-
-If a package's `prepack` hook imports a sibling workspace package's built output through `node_modules`, run the workspace build first so the source checkout's `node_modules` contains those built dependencies. For example, in a pnpm monorepo with a root `build` script and a remote named `fork` pointing to your fork:
+If the repository has a workspace build command, run it first. For example, in a pnpm monorepo with a root `build` script and a remote named `fork` pointing to your fork:
 
 ```sh
 # From the repository root
@@ -58,4 +56,8 @@ cd packages/my-lib
 git-publish --remote fork
 ```
 
-Package hooks run in an isolated checkout of the committed snapshot that is cleaned between packages. Untracked files from the source checkout are not copied. Hooks of different packages may run at the same time.
+Build the selected package and all of its required workspace dependencies, and make sure each package's `files` field includes its build output.
+
+If packages need custom preparation, add or adjust their `prepack` scripts in your fork. Each package can use its own command. Commit the manifest and source changes first: `git-publish` packs the committed source. Gitignored build output does not need to be committed.
+
+Package hooks run in an isolated checkout that is cleaned between packages. Only the current package's untracked files are staged from the source checkout (using `npm-packlist` and copy-on-write when supported). Hooks of different packages may run at the same time. A hook that needs a sibling's generated output must build it itself, resolve it through `node_modules`, or use committed output.

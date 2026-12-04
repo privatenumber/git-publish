@@ -17,6 +17,7 @@ type PlanFields = {
 	roots: string[];
 	nodes: WorkspacePublicationNode[];
 	peers: WorkspacePeer[];
+	workspaces?: ReadonlyMap<string, string>;
 };
 
 export type WorkspacePublicationPlan = PlanFields & (
@@ -57,7 +58,7 @@ const assertNoWorkspaceDependencies = (packageJson: PackageJson) => {
 };
 
 export const planStandalonePublication = async ({
-	cwd, gitRootPath, packageJson, sourceName, sourceCommitId, publishBranch,
+	cwd, gitRootPath, packageJson, sourceName, sourceCommitId, publishBranch, workspaces,
 }: {
 	cwd: string;
 	gitRootPath: string;
@@ -65,6 +66,7 @@ export const planStandalonePublication = async ({
 	sourceName: string;
 	sourceCommitId: string;
 	publishBranch: string | undefined;
+	workspaces?: ReadonlyMap<string, string>;
 }): Promise<WorkspacePublicationPlan> => {
 	assertNoWorkspaceDependencies(packageJson);
 	const { name } = packageJson;
@@ -85,6 +87,7 @@ export const planStandalonePublication = async ({
 		kind: 'standalone',
 		roots: [name],
 		peers: [],
+		workspaces,
 		nodes: [{
 			key: name,
 			package: {
@@ -149,12 +152,20 @@ export const planWorkspacePublication = async ({
 	selection: string[];
 }): Promise<
 	| (Extract<WorkspacePublicationPlan, { kind: 'workspace' }> & { skippedPrivatePackages: string[] })
-	| { kind: 'standalone' }
+	| {
+		kind: 'standalone';
+		workspaces?: ReadonlyMap<string, string>;
+	}
 > => {
 	const workspace = await findWorkspacePackages(cwd, packageManager, gitRootPath);
 	if (!workspace) {
 		return { kind: 'standalone' };
 	}
+	const workspaces = new Map(
+		workspace.packages
+			.filter(pkg => pkg.dir !== workspace.rootDirectory)
+			.map(pkg => [pkg.name, pkg.dir]),
+	);
 	const candidates = listCandidates(workspace);
 	const selected = selectRoots({
 		workspace,
@@ -182,7 +193,10 @@ export const planWorkspacePublication = async ({
 	});
 	const publicRoot = selected.selection === 'public-root';
 	if (publicRoot && graph.nodes.length === 1 && graph.peers.length === 0) {
-		return { kind: 'standalone' };
+		return {
+			kind: 'standalone',
+			workspaces,
+		};
 	}
 	const nodes = await assignBranches({
 		nodes: graph.nodes,
@@ -203,6 +217,7 @@ export const planWorkspacePublication = async ({
 		)),
 		nodes,
 		peers: graph.peers,
+		workspaces,
 	};
 	validateInstallNames(plan);
 	return plan;
