@@ -38,45 +38,62 @@ const getPackArguments = async (
 	return ['pack', '--pack-destination', packDestinationDirectory];
 };
 
-const normalizePackagePath = (value: string): string | undefined => {
-	const normalized = path.posix.normalize(value.replaceAll('\\', '/')).replace(/^\/+/, '');
-	if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+const normalizePackagePath = (value: string, allowRoot = false): string | undefined => {
+	const normalized = path.posix.normalize(value.replaceAll('\\', '/')).replace(/^\/+/, '').replace(/\/+$/, '');
+	if (!normalized || normalized === '..' || normalized.startsWith('../')) {
 		return undefined;
+	}
+	if (normalized === '.') {
+		return allowRoot ? '.' : undefined;
 	}
 	return normalized;
 };
 
-const collectDirectoriesBin = async (cwd: string, binDirectory: string) => {
-	const normalizedDirectory = normalizePackagePath(binDirectory);
+const collectDirectoriesBin = async (
+	cwd: string,
+	binDirectory: string,
+	signal: AbortSignal,
+) => {
+	const normalizedDirectory = normalizePackagePath(binDirectory, true);
 	if (!normalizedDirectory) {
 		return undefined;
 	}
-	let entries;
-	try {
-		entries = await fs.readdir(path.join(cwd, normalizedDirectory), {
-			withFileTypes: true,
-			recursive: true,
-		});
-	} catch (error: unknown) {
-		if (hasErrorCode(error, 'ENOENT', 'ENOTDIR')) {
-			return undefined;
-		}
-		throw error;
-	}
 	const bin: Record<string, string> = {};
-	for (const entry of entries) {
-		if (!entry.isFile() || entry.name.startsWith('.')) {
-			continue;
+	const walk = async (directory: string) => {
+		signal.throwIfAborted();
+		let entries;
+		try {
+			entries = await fs.readdir(directory, { withFileTypes: true });
+		} catch (error: unknown) {
+			if (hasErrorCode(error, 'ENOENT', 'ENOTDIR')) {
+				return;
+			}
+			throw error;
 		}
-		const relativePath = path.relative(cwd, path.join(entry.parentPath, entry.name)).replaceAll('\\', '/');
-		bin[relativePath] = relativePath;
-	}
+		for (const entry of entries) {
+			signal.throwIfAborted();
+			if (entry.name.startsWith('.') || entry.name === 'node_modules') {
+				continue;
+			}
+			const fullPath = path.join(directory, entry.name);
+			if (entry.isDirectory()) {
+				await walk(fullPath);
+			} else if (entry.isFile()) {
+				const relativePath = path.relative(cwd, fullPath).replaceAll('\\', '/');
+				bin[relativePath] = relativePath;
+			}
+		}
+	};
+	await walk(path.join(cwd, normalizedDirectory));
 	return Object.keys(bin).length > 0 ? bin : undefined;
 };
 
 // Normalize only the fields npm-packlist reads from tree.package:
 // bin, browser, files, main, patchedDependencies, and bundleDependencies.
-const normalizePackageForPacklist = async (cwd: string): Promise<Record<string, unknown>> => {
+const normalizePackageForPacklist = async (
+	cwd: string,
+	signal: AbortSignal,
+): Promise<Record<string, unknown>> => {
 	const raw = await readJson(path.join(cwd, 'package.json'));
 	const content: Record<string, unknown> = (
 		typeof raw === 'object' && raw !== null && !Array.isArray(raw)
@@ -123,7 +140,22 @@ const normalizePackageForPacklist = async (cwd: string): Promise<Record<string, 
 		} else {
 			delete content.bin;
 		}
-	} else if (typeof content.bin === 'object' && content.bin !== null && !Array.isArray(content.bin)) {
+	} else if (Array.isArray(content.bin)) {
+		const normalizedBin: Record<string, string> = {};
+		for (const entry of content.bin) {
+			if (typeof entry === 'string') {
+				const binPath = normalizePackagePath(entry);
+				if (binPath) {
+					normalizedBin[binPath] = binPath;
+				}
+			}
+		}
+		if (Object.keys(normalizedBin).length > 0) {
+			content.bin = normalizedBin;
+		} else {
+			delete content.bin;
+		}
+	} else if (typeof content.bin === 'object' && content.bin !== null) {
 		const normalizedBin: Record<string, string> = {};
 		for (const [key, value] of Object.entries(content.bin)) {
 			if (typeof value === 'string') {
@@ -148,7 +180,7 @@ const normalizePackageForPacklist = async (cwd: string): Promise<Record<string, 
 			? content.directories as Record<string, unknown>
 			: undefined;
 		if (typeof directories?.bin === 'string') {
-			const directoriesBin = await collectDirectoriesBin(cwd, directories.bin);
+			const directoriesBin = await collectDirectoriesBin(cwd, directories.bin, signal);
 			if (directoriesBin) {
 				content.bin = directoriesBin;
 			}
@@ -161,8 +193,10 @@ const normalizePackageForPacklist = async (cwd: string): Promise<Record<string, 
 const listCandidates = async (
 	cwd: string,
 	workspaces: ReadonlyMap<string, string> | undefined,
+	signal: AbortSignal,
 ) => {
-	const content = await normalizePackageForPacklist(cwd);
+	const content = await normalizePackageForPacklist(cwd, signal);
+	signal.throwIfAborted();
 	// This stub supplies the Arborist node fields npm-packlist reads.
 	return packlist({
 		path: cwd,
@@ -171,6 +205,37 @@ const listCandidates = async (
 		edgesOut: new Map(),
 		workspaces: workspaces && workspaces.size > 0 ? workspaces : undefined,
 	});
+};
+
+const collectNpmignoreFiles = async (
+	cwd: string,
+	candidates: string[],
+	signal: AbortSignal,
+): Promise<string[]> => {
+	const directories = new Set(['']);
+	for (const relativePath of candidates) {
+		let directory = path.posix.dirname(relativePath);
+		while (directory !== '.' && !directories.has(directory)) {
+			directories.add(directory);
+			directory = path.posix.dirname(directory);
+		}
+	}
+	const npmignoreFiles: string[] = [];
+	for (const directory of directories) {
+		signal.throwIfAborted();
+		const relativePath = directory ? `${directory}/.npmignore` : '.npmignore';
+		try {
+			const stat = await fs.lstat(path.join(cwd, relativePath));
+			if (stat.isFile()) {
+				npmignoreFiles.push(relativePath);
+			}
+		} catch (error: unknown) {
+			if (!hasErrorCode(error, 'ENOENT', 'ENOTDIR')) {
+				throw error;
+			}
+		}
+	}
+	return npmignoreFiles;
 };
 
 const copyContained = async (
@@ -186,7 +251,11 @@ const copyContained = async (
 		let safe = false;
 		if (directory === packWorktreePackageRoot || await isSafeDirectory(path.dirname(directory))) {
 			try {
-				const stat = await fs.lstat(directory);
+				const stat = await (
+					directory === packWorktreePackageRoot
+						? fs.stat(directory)
+						: fs.lstat(directory)
+				);
 				safe = stat.isDirectory();
 			} catch (error: unknown) {
 				if (!hasErrorCode(error, 'ENOENT')) { throw error; }
@@ -258,9 +327,11 @@ export const packPackage = async ({
 		await fs.mkdir(directory);
 	}
 	await fs.mkdir(packDestinationDirectory, { recursive: true });
-	const candidates = await listCandidates(cwd, workspaces);
+	const candidates = await listCandidates(cwd, workspaces, signal);
 	signal.throwIfAborted();
-	await copyContained(cwd, packWorktreePackageRoot, candidates, signal);
+	const npmignoreFiles = await collectNpmignoreFiles(cwd, candidates, signal);
+	signal.throwIfAborted();
+	await copyContained(cwd, packWorktreePackageRoot, [...candidates, ...npmignoreFiles], signal);
 
 	// Write after copying, which supplies an untracked package.json, so pack hooks see the fields
 	signal.throwIfAborted();

@@ -9,7 +9,7 @@ This skill covers publishing npm packages to Git branches with git-publish and i
 
 ## Publish
 
-Preconditions: run inside a Git repository with a clean tracked working tree (`git status --porcelain --untracked-files=no` is empty); git-publish packs the committed source, so uncommitted or stashed edits are not published. Commit edits the user wants included. Install the repository's dependencies first, and run its build when the package's `prepack` does not build. Gitignored build output that matches the package's `files` field (or npm's pack rules) is staged into the isolated checkout.
+Preconditions: run inside a Git repository with a clean tracked working tree (`git status --porcelain --untracked-files=no` is empty). Uncommitted edits to tracked files are rejected, and stashed edits are not published, so commit edits the user wants included. Untracked files matching `npm-packlist` (such as pre-built `dist/` output, whether gitignored or not) are staged from the working directory into the isolated checkout without overwriting committed files. Install the repository's dependencies first, and run its build when the package's `prepack` does not build.
 
 | Goal | Command |
 | --- | --- |
