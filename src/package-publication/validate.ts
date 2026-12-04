@@ -12,7 +12,6 @@ const absoluteOrHomePath = /^(?:[/\\~]|[a-z]:)/i;
 
 export type PackedManifestValidationContext = {
 	from: string;
-	root: string;
 	packageManager: PackageManager;
 	targets: ReadonlyMap<string, {
 		dir: string;
@@ -42,23 +41,10 @@ export const validatePackedManifest = (
 		throw new Error(`Package ${stringify(packageName)} has packed name ${stringify(manifest.name)}.`);
 	}
 	const resolvePath = (packed: string) => {
-		let specifier = packed;
-		let base = context.from;
-		const separator = packed.indexOf('::');
-		if (context.packageManager === 'yarn' && separator !== -1) {
-			const suffix = packed.slice(separator + 2);
-			const locator = new URLSearchParams(suffix).get('locator');
-			const match = locator && /^.+@workspace:(.+)$/.exec(locator);
-			if (match) {
-				specifier = packed.slice(0, separator);
-				base = path.resolve(context.root, match[1]!);
-			}
-		}
-		const localPath = specifier.replace(/^(?:file|link|portal|workspace):/, '');
+		const localPath = packed.replace(/^(?:file|link|portal|workspace):/, '');
 		return {
 			localPath,
-			base,
-			resolved: path.resolve(base, localPath),
+			resolved: path.resolve(context.from, localPath),
 		};
 	};
 	for (const edge of dependencyEdges) {
@@ -98,8 +84,8 @@ export const validatePackedManifest = (
 			if (!isLocal) {
 				continue;
 			}
-			const { localPath, base } = resolvePath(value);
-			const relative = path.relative(context.from, path.resolve(base, localPath.replaceAll('\\', '/')));
+			const { localPath } = resolvePath(value);
+			const relative = path.relative(context.from, path.resolve(context.from, localPath.replaceAll('\\', '/')));
 			if (absoluteOrHomePath.test(localPath)
 				|| relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
 				throw new Error(`Package ${stringify(packageName)} has ${field} ${stringify(key)}: ${stringify(value)}, a local path that consumers installing from Git can't resolve. Use a path inside the package, such as file:./vendor/core.`);

@@ -16,7 +16,6 @@ describe('Package publication', () => {
 	test('validates unplanned local paths against the package boundary', () => {
 		const context = {
 			from: '/repo/packages/app',
-			root: '/repo',
 			targets: new Map(),
 			packageManager: 'npm' as const,
 		};
@@ -28,130 +27,18 @@ describe('Package publication', () => {
 				}, [], [], context))
 					.toThrow(`Package "app" has ${field} "core": ${JSON.stringify(value)}, a local path that consumers installing from Git can't resolve. Use a path inside the package, such as file:./vendor/core.`);
 			}
-			for (const value of ['file:./vendor/x', 'file:vendor/x', 'file:./core', 'link:./vendor/x', 'file:./thing::local', 'file:./vendor::locator=x%40workspace%3A..', '~1.2.3', '^1.0.0', 'latest']) {
+			for (const value of ['file:./vendor/x', 'file:vendor/x', 'file:./core', 'link:./vendor/x', 'file:./thing::local', '~1.2.3', '^1.0.0', 'latest']) {
 				validatePackedManifest('app', {
 					name: 'app',
 					[field]: { core: value },
 				}, [], [], context);
 			}
-			validatePackedManifest('app', {
-				name: 'app',
-				[field]: { core: 'file:./core::locator=app%40workspace%3Apackages%2Fapp' },
-			}, [], [], {
-				...context,
-				packageManager: 'yarn',
-			});
-			expect(() => validatePackedManifest('app', {
-				name: 'app',
-				[field]: { core: 'file:./core::locator=app%40workspace%3Apackages%2Fother' },
-			}, [], [], {
-				...context,
-				packageManager: 'yarn',
-			}))
-				.toThrow('a local path that consumers installing from Git can\'t resolve');
 		}
 		validatePackedManifest('app', {
 			name: 'app',
 			dependencies: { core: 'file:../core' },
 			optionalDependencies: { core: '^1.0.0' },
 		}, [], [], context);
-	});
-	test('rejects case-colliding packed symlinks', async () => {
-		await using fixture = await createFixture();
-		await using repository = await createGitFixture();
-		const tarball = fixture.getPath('case-collision.tgz');
-		const pack = tar.pack();
-		pack.entry({
-			name: 'package/sub/link',
-			type: 'symlink',
-			linkname: '..',
-		});
-		pack.entry({
-			name: 'package/SUB/LINK',
-			type: 'symlink',
-			linkname: 'safe',
-		});
-		pack.finalize();
-		await pipeline(pack, createGzip(), createWriteStream(tarball));
-		await expect(importTarball({
-			tarball,
-			ref: 'refs/git-publish/0',
-			gitOptions: { cwd: repository.path },
-			rewriteManifest: content => content,
-		})).rejects.toThrow('Invalid packed path');
-	});
-	test('rejects a case-insensitive escaping symlink chain', async () => {
-		await using fixture = await createFixture();
-		await using repository = await createGitFixture();
-		const tarball = fixture.getPath('case-chain.tgz');
-		const pack = tar.pack();
-		pack.entry({
-			name: 'package/a',
-			type: 'symlink',
-			linkname: 'SUB/link/../outside',
-		});
-		pack.entry({
-			name: 'package/sub/link',
-			type: 'symlink',
-			linkname: '..',
-		});
-		pack.finalize();
-		await pipeline(pack, createGzip(), createWriteStream(tarball));
-		await expect(importTarball({
-			tarball,
-			ref: 'refs/git-publish/0',
-			gitOptions: { cwd: repository.path },
-			rewriteManifest: content => content,
-		})).rejects.toThrow('Invalid packed path');
-	});
-	test('rejects an escaping chain of packed symlinks', async () => {
-		await using fixture = await createFixture();
-		await using repository = await createGitFixture();
-		const tarball = fixture.getPath('chain.tgz');
-		const pack = tar.pack();
-		pack.entry({
-			name: 'package/a',
-			type: 'symlink',
-			linkname: 'sub/link/../outside',
-		});
-		pack.entry({
-			name: 'package/sub/link',
-			type: 'symlink',
-			linkname: '..',
-		});
-		pack.finalize();
-		await pipeline(pack, createGzip(), createWriteStream(tarball));
-		await expect(importTarball({
-			tarball,
-			ref: 'refs/git-publish/0',
-			gitOptions: { cwd: repository.path },
-			rewriteManifest: content => content,
-		})).rejects.toThrow('Invalid packed path');
-	});
-
-	test('rejects cyclic packed symlinks', async () => {
-		await using fixture = await createFixture();
-		await using repository = await createGitFixture();
-		const tarball = fixture.getPath('cycle.tgz');
-		const pack = tar.pack();
-		pack.entry({
-			name: 'package/a',
-			type: 'symlink',
-			linkname: 'b',
-		});
-		pack.entry({
-			name: 'package/b',
-			type: 'symlink',
-			linkname: 'a',
-		});
-		pack.finalize();
-		await pipeline(pack, createGzip(), createWriteStream(tarball));
-		await expect(importTarball({
-			tarball,
-			ref: 'refs/git-publish/0',
-			gitOptions: { cwd: repository.path },
-			rewriteManifest: content => content,
-		})).rejects.toThrow('Invalid packed path');
 	});
 
 	test('preserves the hard link entry executable mode', async () => {
@@ -182,28 +69,6 @@ describe('Package publication', () => {
 		expect(files.find(file => file.file === 'bin')?.size).toBe(7);
 	});
 
-	for (const target of ['../sibling/index.js', '/outside/index.js', '.git/config', String.raw`..\outside`, String.raw`C:\outside`, 'a:b']) {
-		test(`rejects unsafe packed symlink target ${target}`, async () => {
-			await using fixture = await createFixture();
-			await using repository = await createGitFixture();
-			const tarball = fixture.getPath('unsafe-link.tgz');
-			const pack = tar.pack();
-			pack.entry({
-				name: 'package/index.js',
-				type: 'symlink',
-				linkname: target,
-			});
-			pack.finalize();
-			await pipeline(pack, createGzip(), createWriteStream(tarball));
-			await expect(importTarball({
-				tarball,
-				ref: 'refs/git-publish/0',
-				gitOptions: { cwd: repository.path },
-				rewriteManifest: content => content,
-			})).rejects.toThrow(`Invalid packed path: "index.js" -> ${JSON.stringify(target)}`);
-		});
-	}
-
 	test('imports an in-package relative symlink target', async () => {
 		await using fixture = await createFixture();
 		await using repository = await createGitFixture();
@@ -231,35 +96,7 @@ describe('Package publication', () => {
 		expect(await repository.git('show', ['refs/git-publish/0:bin/cli'])).toBe('../dist/cli.js');
 		expect(await repository.git('show', ['refs/git-publish/0:current'])).toBe('bin/cli');
 	});
-	test('preserves original packed manifest bytes in a hard link', async () => {
-		await using fixture = await createFixture();
-		await using repository = await createGitFixture();
-		const tarball = fixture.getPath('manifest-hardlink.tgz');
-		const original = '{"name":"original"}';
-		const pack = tar.pack();
-		pack.entry({
-			name: 'package/package.json',
-			mode: 0o755,
-		}, original);
-		pack.entry({
-			name: 'package/copy.json',
-			type: 'link',
-			linkname: 'package/package.json',
-			mode: 0o755,
-		});
-		pack.finalize();
-		await pipeline(pack, createGzip(), createWriteStream(tarball));
-		const { files } = await importTarball({
-			tarball,
-			ref: 'refs/git-publish/0',
-			gitOptions: { cwd: repository.path },
-			rewriteManifest: () => Buffer.from('{"name":"rewritten"}'),
-		});
-		expect(await repository.git('show', ['refs/git-publish/0:package.json'])).toBe('{"name":"rewritten"}');
-		expect(await repository.git('show', ['refs/git-publish/0:copy.json'])).toBe(original);
-		expect(await repository.git('ls-tree', ['refs/git-publish/0', 'copy.json'])).toMatch(/^100755 blob /);
-		expect(files.find(file => file.file === 'copy.json')?.size).toBe(Buffer.byteLength(original));
-	});
+
 	test('rejects a packed package.json symbolic link', async () => {
 		await using fixture = await createFixture();
 		await using repository = await createGitFixture();
@@ -480,7 +317,6 @@ describe('Package publication', () => {
 			]),
 			validationContext: {
 				from: packageFixture.getPath('package'),
-				root: packageFixture.path,
 				packageManager: 'npm',
 				targets: new Map([
 					['@test/core', {

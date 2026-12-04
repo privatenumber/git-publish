@@ -36,6 +36,14 @@ Index of features and edge cases that git-publish intentionally excludes, does n
 - **Evidence:** `private: true` blocks registry publishing, whereas git-publish publishes to a Git branch as a prerelease channel and preserves `private: true` in the published `package.json`. Published dependents require their private internal dependencies to install, and pushing to the default remote (`origin`) creates no new read exposure. See [Private packages](./workspace-dependency-resolution.md#private-packages) and [CLI docs](../../docs/cli.md#private-packages).
 - **Revisit when:** Users publish to destinations more visible than the source repository, such as a public mirror of a private repository, and expect private dependencies to stay out.
 
+## Packing and publication commits
+
+### Trimmed tarball and post-pack manifest guards
+
+- **Decision:** git-publish does not run adversarial symlink-chain traversal (`validateSymlinks`) or track separate original-manifest bytes for tar hard links pointing to `package.json` in [`src/package-publication/import-tarball.ts`](../../src/package-publication/import-tarball.ts), does not decode Yarn `::locator=` metadata suffixes in [`src/package-publication/validate.ts`](../../src/package-publication/validate.ts), and does not check whether a pack hook moved an internal dependency between `dependencies`, `optionalDependencies`, and `peerDependencies` in [`src/package-publication/prepare.ts`](../../src/package-publication/prepare.ts). Core guards remain: `packedPath` rejects absolute paths, NUL bytes, `..`, and `.git` segments; `validatePackedManifest` checks `manifest.name`, unresolved `workspace:` entries, and local paths escaping the package directory; and `validatePeerRanges` checks packed peer ranges.
+- **Evidence:** git-publish creates the packed tarball itself by running `npm`, `pnpm`, `yarn`, or `bun` pack on the user's own local repository, rather than importing untrusted archives. Full 40-hop case-insensitive symlink traversal with Windows syntax rejection, extra blob marks for hard links to `package.json`, Yarn `::locator=` decoding, and cross-field pack-hook move detection carried ~100 lines of defensive machinery for adversarial or rare edge cases. See [Mechanism](./publication-commits.md#mechanism) and [Pack hooks and published manifests](./workspace-dependency-resolution.md#pack-hooks-and-published-manifests).
+- **Revisit when:** git-publish imports externally supplied or untrusted tarballs, or real packages hit hard-linked `package.json` files, Yarn `::locator=` local-path specifiers, or pack hooks that move internal dependencies between dependency fields.
+
 ## Versioning and history
 
 ### No `--version-sha` cross-commit reuse heuristic
