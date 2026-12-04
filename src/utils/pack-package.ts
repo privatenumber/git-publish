@@ -1,10 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
 import type { Options as SpawnOptions } from 'nano-spawn';
-import packlist from 'npm-packlist';
-import PackageJson from '@npmcli/package-json';
-import mapWorkspaces from '@npmcli/map-workspaces';
 import type { PackageManager } from './detect-package-manager.ts';
 import { getStdout } from './get-stdout.ts';
 import { spawnAbortable } from './spawn-abortable.ts';
@@ -36,66 +32,6 @@ const getPackArguments = async (
 	return ['pack', '--pack-destination', packDestinationDirectory];
 };
 
-const listCandidates = async (cwd: string) => {
-	const { content } = await PackageJson.normalize(cwd);
-	delete content.bundleDependencies;
-	delete content.bundledDependencies;
-	const workspaces = content.workspaces
-		? await mapWorkspaces({
-			cwd,
-			pkg: content,
-		})
-		: undefined;
-	// This stub supplies the Arborist node fields npm-packlist reads.
-	return packlist({
-		path: cwd,
-		package: content,
-		isProjectRoot: true,
-		edgesOut: new Map(),
-		workspaces,
-	});
-};
-
-const copyContained = async (
-	cwd: string,
-	packWorktreePackageRoot: string,
-	candidates: string[],
-	signal: AbortSignal,
-) => {
-	const checkedDirectories = new Map<string, boolean>();
-	const isSafeDirectory = async (directory: string): Promise<boolean> => {
-		const cached = checkedDirectories.get(directory);
-		if (cached !== undefined) { return cached; }
-		let safe = false;
-		if (directory === packWorktreePackageRoot || await isSafeDirectory(path.dirname(directory))) {
-			try {
-				const stat = await fs.lstat(directory);
-				safe = stat.isDirectory();
-			} catch (error: unknown) {
-				if (!hasErrorCode(error, 'ENOENT')) { throw error; }
-				await fs.mkdir(directory);
-				safe = true;
-			}
-		}
-		checkedDirectories.set(directory, safe);
-		return safe;
-	};
-	for (const relativePath of candidates) {
-		signal.throwIfAborted();
-		const destinationPath = path.join(packWorktreePackageRoot, relativePath);
-		if (!await isSafeDirectory(path.dirname(destinationPath))) { continue; }
-		const source = path.join(cwd, relativePath);
-		const stat = await fs.lstat(source);
-		if (!stat.isFile()) { continue; }
-		try {
-			await fs.copyFile(source, destinationPath, constants.COPYFILE_EXCL);
-			await fs.chmod(destinationPath, stat.mode);
-		} catch (error: unknown) {
-			if (!hasErrorCode(error, 'EEXIST', 'EISDIR', 'ENOTDIR')) { throw error; }
-		}
-	}
-};
-
 export const packPackage = async ({
 	packageManager,
 	packWorktreePath,
@@ -118,32 +54,30 @@ export const packPackage = async ({
 	const isMonorepo = gitSubdirectory.length > 0;
 	const packWorktreePackageRoot = path.join(packWorktreePath, gitSubdirectory);
 	const checkoutRealPath = await fs.realpath(packWorktreePath);
-	const missingDirectories: string[] = [];
-	let ancestor = packWorktreePackageRoot;
-	let ancestorRealPath: string;
-	while (true) {
-		try {
-			ancestorRealPath = await fs.realpath(ancestor);
-			break;
-		} catch (error: unknown) {
-			if (!hasErrorCode(error, 'ENOENT') || ancestor === packWorktreePath) { throw error; }
-			missingDirectories.push(ancestor);
-			ancestor = path.dirname(ancestor);
+	let packageRealPath: string;
+	try {
+		packageRealPath = await fs.realpath(packWorktreePackageRoot);
+	} catch (error: unknown) {
+		if (hasErrorCode(error, 'ENOENT')) {
+			throw new Error(`Cannot pack ${gitSubdirectory || '.'}: the package directory is not committed in the source snapshot.`);
 		}
+		throw error;
 	}
-	const relativePackagePath = path.relative(checkoutRealPath, ancestorRealPath);
+	const relativePackagePath = path.relative(checkoutRealPath, packageRealPath);
 	if (relativePackagePath === '..' || relativePackagePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePackagePath)) {
 		throw new Error(`Cannot pack ${gitSubdirectory || '.'}: the path leaves the isolated checkout through a symlink.`);
 	}
-	for (const directory of missingDirectories.reverse()) {
-		await fs.mkdir(directory);
+	try {
+		await fs.lstat(path.join(packWorktreePackageRoot, 'package.json'));
+	} catch (error: unknown) {
+		if (hasErrorCode(error, 'ENOENT')) {
+			throw new Error(`Cannot pack ${gitSubdirectory || '.'}: package.json is not committed in the source snapshot.`);
+		}
+		throw error;
 	}
 	await fs.mkdir(packDestinationDirectory, { recursive: true });
-	const candidates = await listCandidates(cwd);
-	signal.throwIfAborted();
-	await copyContained(cwd, packWorktreePackageRoot, candidates, signal);
 
-	// Write after copying, which supplies an untracked package.json, so pack hooks see the fields
+	// Write before packing so pack hooks see the updated fields
 	signal.throwIfAborted();
 	if (manifestFields) {
 		const manifestPath = path.join(packWorktreePackageRoot, 'package.json');

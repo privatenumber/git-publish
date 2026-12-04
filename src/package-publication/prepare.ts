@@ -1,5 +1,5 @@
 import spawn, { SubprocessError, type Options as SpawnOptions } from 'nano-spawn';
-import type { PackageJson } from '@npmcli/package-json';
+import type { PackageJson } from '../utils/package-json.ts';
 import { getStdout } from '../utils/get-stdout.ts';
 import { spawnAbortable } from '../utils/spawn-abortable.ts';
 import { findUnpublishedFilesFieldEntries } from '../utils/unpublished-files-field.ts';

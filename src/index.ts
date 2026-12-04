@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import spawn from 'nano-spawn';
 import { cli } from 'cleye';
-import type { PackageJson } from '@npmcli/package-json';
 import { dim } from 'ansis';
 import terminalLink from 'terminal-link';
 import packageMeta from '../package.json' with { type: 'json' };
+import type { PackageJson } from './utils/package-json.ts';
 import task from './utils/task.ts';
 import { getStdout } from './utils/get-stdout.ts';
 import {

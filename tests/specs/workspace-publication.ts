@@ -116,7 +116,7 @@ check();
 		['packages/*', 'packages/a'],
 		['packages/*/*', 'packages/group/a'],
 	]) {
-		test(`publishes an untracked workspace package at ${packagePath}`, async () => {
+		test(`rejects an untracked workspace package at ${packagePath}`, async () => {
 			await using remote = await createGitFixture(undefined, ['--bare']);
 			await using fixture = await createGitFixture({
 				'package.json': JSON.stringify({
@@ -137,11 +137,9 @@ check();
 
 			const result = await gitPublish(fixture.path);
 			onTestFail(() => console.log(result.output));
-			expect('exitCode' in result).toBe(false);
-			expect(JSON.parse(await remote.git('show', ['npm/main-a:package.json']))).toMatchObject({
-				name: 'a',
-				version: '1.0.0',
-			});
+			expect('exitCode' in result).toBe(true);
+			expect(result.output).toContain(`Cannot pack ${packagePath}: the package directory is not committed in the source snapshot.`);
+			expect(await remote.git('branch', ['--list'])).toBe('');
 		});
 	}
 
@@ -226,7 +224,7 @@ check();
 		expect(await remote.git('branch', ['--list'])).toContain('npm/snapshot');
 	});
 
-	test('includes ignored workspace member output when publishing a public root', async () => {
+	test('does not copy ignored workspace member output when publishing a public root', async () => {
 		await using remote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createGitFixture({
 			'package.json': JSON.stringify({
@@ -249,7 +247,9 @@ check();
 		const result = await gitPublish(fixture.path);
 		onTestFail(() => console.log(result.output));
 		expect('exitCode' in result).toBe(false);
-		expect(await remote.git('show', ['npm/snapshot:packages/a/dist/index.js'])).toBe('output');
+		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean);
+		expect(filesInTree).not.toContain('packages/a/dist/index.js');
 	});
 
 	test('reads ignored pnpm configuration when planning workspace links', async () => {
