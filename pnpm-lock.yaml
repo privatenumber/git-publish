@@ -179,8 +179,8 @@ importers:
         specifier: ^3.1.8
         version: 3.1.8
       tasuku:
-        specifier: 3.0.0-beta.7
-        version: 3.0.0-beta.7
+        specifier: 3.0.0-beta.8
+        version: 3.0.0-beta.8
     devDependencies:
       '@types/js-yaml':
         specifier: ^4.0.9
@@ -2939,8 +2939,8 @@ packages:
   tar-stream@3.1.8:
     resolution: {integrity: sha512-U6QpVRyCGHva435KoNWy9PRoi2IFYCgtEhq9nmrPPpbRacPs9IH4aJ3gbrFC8dPcXvdSZ4XXfXT5Fshbp2MtlQ==}
 
-  tasuku@3.0.0-beta.7:
-    resolution: {integrity: sha512-pIxZdMnWjoE6k6xeGVRuqOW29cqhskJOJJroVTMusIAm10c1mMHvSAjSDZf0UTqnt/ABKnx9Sl0XUSLf5Es/3Q==}
+  tasuku@3.0.0-beta.8:
+    resolution: {integrity: sha512-TEJTHRNUnoETxtx7gOc7UpIlKwLS8n9wGmtrgykebM5z5u2cPB7n7u9O1Y0K5vdynk59B9RN8KzB4ca1/5TEgQ==}
     engines: {node: '>=20.20'}
 
   teex@1.0.1:
@@ -6156,7 +6156,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tasuku@3.0.0-beta.7: {}
+  tasuku@3.0.0-beta.8: {}
 
   teex@1.0.1:
     dependencies:

@@ -40,7 +40,7 @@
 		"@manypkg/tools": "^2.1.2",
 		"micromatch": "^4.0.8",
 		"tar-stream": "^3.1.8",
-		"tasuku": "3.0.0-beta.7"
+		"tasuku": "3.0.0-beta.8"
 	},
 	"devDependencies": {
 		"@types/js-yaml": "^4.0.9",
