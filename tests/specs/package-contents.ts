@@ -4,6 +4,9 @@ import { stripVTControlCharacters } from 'node:util';
 import {
 	describe, test, expect, onFinish, onTestFail,
 } from 'manten';
+import { createFixture } from 'fs-fixture';
+import spawn from 'nano-spawn';
+import { packPackage } from '../../src/utils/pack-package.ts';
 import { createGitFixture } from '../utils/create-git.ts';
 import { gitPublish } from '../utils/git-publish.ts';
 
@@ -32,69 +35,504 @@ describe('Package contents', async () => {
 		expect(await remote.git('show', ['npm/snapshot:manager.txt'])).toMatch(/^pnpm\//);
 	});
 
-	test('does not copy untracked or gitignored files from working directory', async () => {
+	for (const [description, manifest, extraFiles, file, gitExclude] of [
+		['copies ignored mandatory main without files', { main: 'dist/index.js' }, { '.gitignore': 'dist/' }, 'dist/index.js'],
+		['copies gitignored output with a root npmignore and no files', {}, {
+			'.gitignore': 'dist/',
+			'.npmignore': '',
+		}, 'dist/index.js'],
+		['copies untracked main outside files', {
+			files: ['dist'],
+			main: 'entry.js',
+		}, {}, 'entry.js'],
+		['copies untracked browser outside files', {
+			files: ['dist'],
+			browser: 'browser.js',
+		}, {}, 'browser.js'],
+		['copies a string bin outside files', {
+			files: [],
+			bin: './cli.js',
+		}, {}, 'cli.js'],
+		['copies an object bin outside files', {
+			files: [],
+			bin: { app: './cli.js' },
+		}, {}, 'cli.js'],
+		['copies an array bin outside files', {
+			files: [],
+			bin: ['./cli.js'],
+		}, {}, 'cli.js'],
+		['copies directories.bin outside files', {
+			files: [],
+			directories: { bin: 'bin' },
+		}, {}, 'bin/cli.js'],
+		['copies directories.bin at package root outside files', {
+			files: [],
+			directories: { bin: '.' },
+		}, {}, 'cli.js'],
+		['copies nested files matched by a directory glob', { files: ['src/*'] }, {}, 'src/sub/x.js'],
+		['copies files excluded by git info exclude', {}, {}, 'excluded.js', 'excluded.js\n'],
+		['prefers nested npmignore over gitignore', {}, {
+			'sub/.gitignore': 'index.js',
+			'sub/.npmignore': '',
+		}, 'sub/index.js'],
+	] as const) {
+		test(description, async () => {
+			await using remote = await createGitFixture(undefined, ['--bare']);
+			await using fixture = await createGitFixture({
+				'package.json': JSON.stringify({
+					name: 'app',
+					version: '1.0.0',
+					...manifest,
+				}),
+				...extraFiles,
+			}, ['--initial-branch=snapshot']);
+			await fixture.git('add', ['.']);
+			await fixture.git('commit', ['-m', 'Initial commit']);
+			await fixture.git('remote', ['add', 'origin', remote.path]);
+			if (gitExclude) {
+				await fs.writeFile(fixture.getPath('.git/info/exclude'), gitExclude);
+			}
+			await fs.mkdir(path.dirname(fixture.getPath(file)), { recursive: true });
+			await fixture.writeFile(file, 'untracked content');
+			const result = await gitPublish(fixture.path);
+			onTestFail(() => console.log(result.stdout, result.stderr));
+			expect('exitCode' in result).toBe(false);
+			expect(await remote.git('show', [`npm/snapshot:${file}`])).toBe('untracked content');
+		});
+	}
+
+	test('respects .npmignore re-inclusions for gitignored output', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\n',
+			'.npmignore': 'dist/*\n!dist/index.js\n',
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fs.mkdir(fixture.getPath('dist'));
+		await fixture.writeFile('dist/index.js', 'included content');
+		await fixture.writeFile('dist/ignored.js', 'ignored content');
+
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.stdout, result.stderr));
+		expect('exitCode' in result).toBe(false);
+		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'package.json',
+		]);
+		expect(await remote.git('show', ['npm/snapshot:dist/index.js'])).toBe('included content');
+	});
+
+	test('respects nested .npmignore inside gitignored dist', async () => {
 		await using remote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createGitFixture({
 			'.gitignore': 'dist/\n',
 			'package.json': JSON.stringify({
 				name: 'app',
 				version: '1.0.0',
-				main: 'entry.js',
-				files: ['dist', 'tracked.js', 'untracked.js'],
+				files: ['dist'],
 			}),
-			'tracked.js': 'tracked content',
 		}, ['--initial-branch=snapshot']);
 		await fixture.git('add', ['.']);
 		await fixture.git('commit', ['-m', 'Initial commit']);
 		await fixture.git('remote', ['add', 'origin', remote.path]);
 		await fs.mkdir(fixture.getPath('dist'));
-		await fixture.writeFile('dist/index.js', 'gitignored content');
-		await fixture.writeFile('untracked.js', 'untracked content');
-		await fixture.writeFile('entry.js', 'untracked main content');
+		await fixture.writeFile('dist/.npmignore', '*.map\n');
+		await fixture.writeFile('dist/index.js', 'built content');
+		await fixture.writeFile('dist/index.js.map', 'source map');
 
 		const result = await gitPublish(fixture.path);
 		onTestFail(() => console.log(result.stdout, result.stderr));
 		expect('exitCode' in result).toBe(false);
-		expect(stripVTControlCharacters(result.stdout)).toContain('package.json "files" lists paths that were not published: "dist", "untracked.js"');
 		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
 		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
 		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'package.json',
+		]);
+		expect(await remote.git('show', ['npm/snapshot:dist/index.js'])).toBe('built content');
+	});
+
+	test('aligns untracked .npmignore rules between packlist and pack', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\n',
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+			'included.js': 'included content',
+			'secret.js': 'secret content',
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fixture.writeFile('.npmignore', 'secret.js\n');
+		await fs.mkdir(fixture.getPath('dist'));
+		await fixture.writeFile('dist/index.js', 'built content');
+
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.stdout, result.stderr));
+		expect('exitCode' in result).toBe(false);
+		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'included.js',
+			'package.json',
+		]);
+		expect(await remote.git('show', ['npm/snapshot:dist/index.js'])).toBe('built content');
+	});
+
+	test('aligns untracked empty .npmignore overriding .gitignore', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\n',
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fixture.writeFile('.npmignore', '');
+		await fs.mkdir(fixture.getPath('dist'));
+		await fixture.writeFile('dist/index.js', 'built content');
+
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.stdout, result.stderr));
+		expect('exitCode' in result).toBe(false);
+		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'package.json',
+		]);
+		expect(await remote.git('show', ['npm/snapshot:dist/index.js'])).toBe('built content');
+	});
+
+	test('never overwrites committed files and skips symlinked directories', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using external = await createGitFixture({
+			'secret.js': 'outside content',
+		});
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\nlinked/\n',
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				files: ['dist', 'linked', 'tracked.js'],
+			}),
+			'tracked.js': 'committed content',
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fixture.git('update-index', ['--assume-unchanged', 'tracked.js']);
+		await fixture.writeFile('tracked.js', 'working tree content');
+		await fs.mkdir(fixture.getPath('dist'));
+		await fixture.writeFile('dist/index.js', 'built content');
+		await fs.symlink(external.path, fixture.getPath('linked'));
+
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.stdout, result.stderr));
+		expect('exitCode' in result).toBe(false);
+		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
 			'package.json',
 			'tracked.js',
+		]);
+		expect(await remote.git('show', ['npm/snapshot:tracked.js'])).toBe('committed content');
+		expect(await remote.git('show', ['npm/snapshot:dist/index.js'])).toBe('built content');
+		expect(await fs.readdir(external.path)).toEqual(['.git', 'secret.js']);
+	});
+
+	test('stages untracked dist when the package root is a contained symlink', async () => {
+		await using source = await createFixture({
+			'.gitignore': 'dist/\n',
+			'real/app/package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				files: ['dist'],
+			}),
+			'real/app/dist/index.js': 'built content',
+		});
+		await fs.mkdir(source.getPath('packages'));
+		await fs.symlink('../real/app', source.getPath('packages/app'));
+
+		await using worktree = await createFixture({
+			'.gitignore': 'dist/\n',
+			'real/app/package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				files: ['dist'],
+			}),
+		});
+		await fs.mkdir(worktree.getPath('packages'));
+		await fs.symlink('../real/app', worktree.getPath('packages/app'));
+
+		await using destination = await createFixture();
+		const tarballPath = await packPackage({
+			packageManager: 'npm',
+			packWorktreePath: worktree.path,
+			packDestinationDirectory: destination.path,
+			cwd: source.getPath('packages/app'),
+			gitRootPath: source.path,
+			gitSubdirectory: 'packages/app',
+			manifestFields: undefined,
+			signal: new AbortController().signal,
+		});
+		expect(await worktree.readFile('real/app/dist/index.js', 'utf8')).toBe('built content');
+		const { stdout } = await spawn('tar', ['-tzf', tarballPath]);
+		expect(stdout.split('\n').filter(Boolean).sort()).toEqual([
+			'package/dist/index.js',
+			'package/package.json',
 		]);
 	});
 
-	test('packs tracked files and prepack output without copying untracked files from cwd', async () => {
+	test('publishes files inside an untracked nested repository', async () => {
 		await using remote = await createGitFixture(undefined, ['--bare']);
 		await using fixture = await createGitFixture({
-			'.gitignore': 'dist/\n',
 			'package.json': JSON.stringify({
 				name: 'app',
 				version: '1.0.0',
-				files: ['dist', 'tracked.js'],
-				scripts: {
-					prepack: 'node -e "const fs = require(\'node:fs\'); fs.mkdirSync(\'dist\', { recursive: true }); fs.writeFileSync(\'dist/built.js\', \'built content\');"',
-				},
+				files: ['dist'],
 			}),
-			'tracked.js': 'tracked content',
 		}, ['--initial-branch=snapshot']);
 		await fixture.git('add', ['.']);
 		await fixture.git('commit', ['-m', 'Initial commit']);
 		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fs.mkdir(fixture.getPath('dist/nested'), { recursive: true });
+		await fixture.writeFile('dist/index.js', 'untracked content');
+		await fixture.writeFile('dist/nested/index.js', 'nested repository content');
+		await spawn('git', ['init', '-q'], { cwd: fixture.getPath('dist/nested') });
+		const result = await gitPublish(fixture.path);
+		onTestFail(() => console.log(result.stdout, result.stderr));
+		expect('exitCode' in result).toBe(false);
+		expect(await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot'])).toBe('dist/index.js\ndist/nested/index.js\npackage.json');
+	});
+
+	test('publishes output ignored by a parent repository gitignore', async () => {
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'.gitignore': 'dist/\n',
+			'packages/app/package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+			}),
+		}, ['--initial-branch=snapshot']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+		await fs.mkdir(fixture.getPath('packages/app/dist'));
+		await fixture.writeFile('packages/app/dist/index.js', 'untracked content');
+		const result = await gitPublish(fixture.getPath('packages/app'));
+		onTestFail(() => console.log(result.output));
+		expect('exitCode' in result).toBe(false);
+		expect(await remote.git('show', ['npm/snapshot-app:dist/index.js'])).toBe('untracked content');
+	});
+
+	test('publishes untracked non-ignored files matched by files', async () => {
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				files: ['dist'],
+			}),
+		}, ['--initial-branch=untracked']);
+		await fixture.git('add', ['.']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remoteFixture.path]);
 		await fs.mkdir(fixture.getPath('dist'));
-		await fixture.writeFile('dist/stale.js', 'stale untracked content');
+		await fixture.writeFile('dist/index.js', 'untracked content');
 
 		const result = await gitPublish(fixture.path);
 		onTestFail(() => console.log(result.stdout, result.stderr));
 		expect('exitCode' in result).toBe(false);
-		const filesInTreeString = await remote.git('ls-tree', ['-r', '--name-only', 'npm/snapshot']);
+		expect(await remoteGit('show', ['npm/untracked:dist/index.js'])).toBe('untracked content');
+	});
+
+	test('publishes existing dist without build hooks', async () => {
+		const branchName = 'test-existing-dist';
+
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-existing-dist',
+				version: '1.0.0',
+				files: ['dist'],
+			}, null, 2),
+			dist: {
+				'index.js': 'export const existingFile = true;',
+				'utils.js': 'export const util = () => {};',
+			},
+			src: {
+				'source.ts': '// This should not be published',
+			},
+			'.gitignore': 'dist',
+		}, [`--initial-branch=${branchName}`]);
+
+		const { git } = fixture;
+		await git('add', ['.']);
+		await git('commit', ['-m', 'Initial commit']);
+		await git('remote', ['add', 'origin', remoteFixture.path]);
+
+		const gitPublishProcess = await gitPublish(fixture.path, ['--fresh']);
+		onTestFail(() => {
+			console.log(gitPublishProcess);
+		});
+
+		expect('exitCode' in gitPublishProcess).toBe(false);
+		expect(gitPublishProcess.stdout).toMatch('✔');
+
+		const publishedBranch = `npm/${branchName}`;
+		const filesInTreeString = await remoteGit('ls-tree', ['-r', '--name-only', publishedBranch]);
 		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
 		expect(filesInTree).toEqual([
-			'dist/built.js',
+			'dist/index.js',
+			'dist/utils.js',
 			'package.json',
-			'tracked.js',
 		]);
-		expect(await remote.git('show', ['npm/snapshot:dist/built.js'])).toBe('built content');
+
+		expect(await remoteGit('show', [`${publishedBranch}:dist/index.js`])).toBe('export const existingFile = true;');
+		expect(await remoteGit('show', [`${publishedBranch}:dist/utils.js`])).toBe('export const util = () => {};');
+	});
+
+	test('publishes gitignored files specified by glob pattern', async () => {
+		const branchName = 'test-glob-pattern';
+
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-glob-pattern',
+				version: '1.0.0',
+				files: ['dist/*.js'],
+			}, null, 2),
+			dist: {
+				'index.js': 'export const main = true;',
+				'utils.js': 'export const util = () => {};',
+				'types.ts': '// This should not be published',
+				nested: {
+					'deep.js': '// This should not be published (not matched by dist/*.js)',
+				},
+			},
+			'.gitignore': 'dist',
+		}, [`--initial-branch=${branchName}`]);
+
+		const { git } = fixture;
+		await git('add', ['.']);
+		await git('commit', ['-m', 'Initial commit']);
+		await git('remote', ['add', 'origin', remoteFixture.path]);
+
+		const gitPublishProcess = await gitPublish(fixture.path, ['--fresh']);
+		onTestFail(() => {
+			console.log(gitPublishProcess);
+		});
+
+		expect('exitCode' in gitPublishProcess).toBe(false);
+		expect(gitPublishProcess.stdout).toMatch('✔');
+
+		const publishedBranch = `npm/${branchName}`;
+		const filesInTreeString = await remoteGit('ls-tree', ['-r', '--name-only', publishedBranch]);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'dist/utils.js',
+			'package.json',
+		]);
+	});
+
+	test('publishes gitignored directory recursively', async () => {
+		const branchName = 'test-directory-recursive';
+
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-directory-recursive',
+				version: '1.0.0',
+				files: ['dist'],
+			}, null, 2),
+			dist: {
+				'index.js': 'export const main = true;',
+				nested: {
+					'deep.js': 'export const deep = true;',
+					'utils.js': 'export const util = () => {};',
+				},
+			},
+			'.gitignore': 'dist',
+		}, [`--initial-branch=${branchName}`]);
+
+		const { git } = fixture;
+		await git('add', ['.']);
+		await git('commit', ['-m', 'Initial commit']);
+		await git('remote', ['add', 'origin', remoteFixture.path]);
+
+		const gitPublishProcess = await gitPublish(fixture.path, ['--fresh']);
+		onTestFail(() => {
+			console.log(gitPublishProcess);
+		});
+
+		expect('exitCode' in gitPublishProcess).toBe(false);
+		expect(gitPublishProcess.stdout).toMatch('✔');
+
+		const publishedBranch = `npm/${branchName}`;
+		const filesInTreeString = await remoteGit('ls-tree', ['-r', '--name-only', publishedBranch]);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'dist/index.js',
+			'dist/nested/deep.js',
+			'dist/nested/utils.js',
+			'package.json',
+		]);
+	});
+
+	test('publishes gitignored dotfiles', async () => {
+		const branchName = 'test-dotfiles';
+
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-dotfiles',
+				version: '1.0.0',
+				files: ['.env.production', 'dist'],
+			}, null, 2),
+			'.env.production': 'PRODUCTION=true',
+			dist: {
+				'index.js': 'export const main = true;',
+			},
+			'.env.development': '// This should not be published',
+			'.gitignore': 'dist\n.env.*',
+		}, [`--initial-branch=${branchName}`]);
+
+		const { git } = fixture;
+		await git('add', ['.']);
+		await git('commit', ['-m', 'Initial commit']);
+		await git('remote', ['add', 'origin', remoteFixture.path]);
+
+		const gitPublishProcess = await gitPublish(fixture.path, ['--fresh']);
+		onTestFail(() => {
+			console.log(gitPublishProcess);
+		});
+
+		expect('exitCode' in gitPublishProcess).toBe(false);
+		expect(gitPublishProcess.stdout).toMatch('✔');
+
+		const publishedBranch = `npm/${branchName}`;
+		const filesInTreeString = await remoteGit('ls-tree', ['-r', '--name-only', publishedBranch]);
+		const filesInTree = filesInTreeString.split('\n').filter(Boolean).sort();
+		expect(filesInTree).toEqual([
+			'.env.production',
+			'dist/index.js',
+			'package.json',
+		]);
+
+		expect(await remoteGit('show', [`${publishedBranch}:.env.production`])).toBe('PRODUCTION=true');
 	});
 
 	test('monorepo package', async () => {

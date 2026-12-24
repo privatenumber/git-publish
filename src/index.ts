@@ -208,6 +208,7 @@ const runWithSignals = async (run: (signal: AbortSignal) => Promise<void>) => {
 			sourceName: source.name,
 			sourceCommitId: source.commit,
 			publishBranch: branch,
+			workspaces: closurePlan.workspaces,
 		});
 	await assertSourceUnchanged(source);
 	const publishRemote = await getPublishRemote(gitRootPath, remote);

@@ -137,7 +137,7 @@ Counts traced with a `git` wrapper on `PATH` on Tue Nov 24 2026, before (`59bd48
 
 ## Consequences for workspaces
 
-- git-publish packs strictly from the committed source snapshot plus whatever each package's `prepack` or `prepare` hook produces in the isolated checkout ([`pack-package.ts`](../../src/utils/pack-package.ts)). Untracked and gitignored files from the source checkout are not copied. When a package's `prepack` hook resolves internal workspace build dependencies through the source checkout's symlinked `node_modules`, a workspace build before publishing is still required so those `node_modules` targets are built.
+- Before `prepack` runs, git-publish stages untracked files that npm would pack, as listed by `npm-packlist`, from the source checkout into the isolated checkout using copy-on-write (`COPYFILE_EXCL | COPYFILE_FICLONE`) ([`pack-package.ts`](../../src/utils/pack-package.ts)). These include the `files` list (such as pre-built `dist/` output) and entries npm always packs, such as `main`, `bin`, and `browser`. Other untracked files are not staged. When a `prepack` hook rebuilds all of the output that the package publishes, a workspace build before publishing does the same work again. When packages have no `prepack` build hook (the `pnpm -r build && npx git-publish` workflow) or when a hook relies on output that the workspace build created, the workspace build is required.
 
 ## Limitations
 

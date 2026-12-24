@@ -14,7 +14,7 @@ The isolated repository is a [non-bare clone without checkout](../../src/publish
 
 ## Source snapshot
 
-**Decision.** git-publish packs strictly from one committed source snapshot, captured once at startup, plus whatever package lifecycle scripts (`prepack` / `prepare`) produce in the isolated checkout. Untracked and gitignored files from the live working directory are not copied. `engines.node` remains `^22.22.2 || ^24.15.0 || >=26.0.0` (the bundled `cleye` beta declares `>=22.22.2`). Revised 2026-12-04 (removing `npm-packlist`, `@npmcli/package-json`, and `@npmcli/map-workspaces`). Earlier 2026-11-14 measurements used npm 12.2.2 (npm-packlist 11.3.0), pnpm 12.18.0, Yarn 4.18.1, Bun 1.4.4, and Git 2.54.0. Yarn 1.22.22 was also tested historically, but is no longer supported for publishing.
+**Decision.** git-publish packs from one committed source snapshot, captured once at startup, and stages untracked files that npm would pack into the isolated checkout before running package lifecycle scripts (`prepack` / `prepare`). Candidate discovery uses `npm-packlist` alone (without `@npmcli/package-json` or `@npmcli/map-workspaces`), normalizing only the `package.json` fields `npm-packlist` reads and reusing the workspace map from `@manypkg/get-packages`. Staged files are copied with `COPYFILE_EXCL | COPYFILE_FICLONE` (instant copy-on-write on APFS/Btrfs/XFS with automatic fallback elsewhere, never overwriting tracked files) and safe-ancestor `lstat` checks. `engines.node` remains `^22.22.2 || ^24.15.0 || >=26.0.0` (matching `npm-packlist` and bundled `cleye`). Revised 2026-12-05. Earlier 2026-11-14 measurements used npm 12.2.2 (npm-packlist 11.3.0), pnpm 12.18.0, Yarn 4.18.1, Bun 1.4.4, and Git 2.54.0. Yarn 1.22.22 was also tested historically, but is no longer supported for publishing.
 
 ### Captured commit
 
@@ -25,23 +25,25 @@ The isolated repository is a [non-bare clone without checkout](../../src/publish
 - These checks are not atomic with planning or packing. Concurrent processes can change the source between checks; changing the checkout during publication is unsupported.
 - Internal checkout, reset, and clean operations disable Git hooks but retain smudge filters.
 - Package manager detection reads the live checkout, including ignored lockfiles.
-- Package paths and their `package.json` must exist in the committed snapshot and resolve inside the isolated checkout; symlinks that escape it or uncommitted packages are rejected before packing.
+- Package paths must resolve inside the isolated checkout; symlinks that escape it are rejected before staging or packing.
 
-### Revised decision: removed untracked-file copying
+### Untracked-file staging with `npm-packlist` alone
 
-Earlier revisions copied untracked and gitignored files from the live working directory into the isolated checkout before running pack hooks, using `npm-packlist`, `@npmcli/package-json`, `@npmcli/map-workspaces`, and a fake Arborist node stub in [`pack-package.ts`](../../src/utils/pack-package.ts).
+PR [#148](https://github.com/privatenumber/git-publish/pull/148) removed `npm-packlist`, `@npmcli/package-json`, and `@npmcli/map-workspaces` to cut npm-internal dependencies, which broke the `pnpm -r build && npx git-publish` workflow (gitignored `dist/` built ahead of time without per-package `prepack` hooks).
 
-Untracked-file copying was removed because:
+PR [#149](https://github.com/privatenumber/git-publish/pull/149) explored a hand-rolled ~290-line untracked-file stager, which was rejected because reimplementing npm's pack rules (`.npmignore` re-inclusions, nested `.npmignore` precedence over `.gitignore`, `files` globs, `main`/`bin`/`browser` defaults, workspace root handling) drifts from npm's own behavior and adds maintenance cost.
 
-- It pulled in three heavy npm-internal runtime dependencies (`npm-packlist`, `@npmcli/package-json`, `@npmcli/map-workspaces`), two hand-written `.d.ts` files, and ~80 lines of stub/copy code solely to support pre-built untracked output outside `prepack` / `prepare`.
-- It mixed uncommitted working-directory state into a commit-based snapshot, breaking reproducible builds from `sourceCommitId`.
-- It applied npm's file-list rules across every package manager even where Yarn and Bun disagreed (for example, Bun omits an untracked `main` outside `files`).
+Measuring the three removed packages separately showed that `npm-packlist` alone is small (27 KB unpacked, ~9 transitive packages), while ~19 extra transitive packages (`@npmcli/git`, `hosted-git-info`, `npm-package-arg`, `spdx-expression-parse`, duplicate `glob@13`, etc.) came from `@npmcli/package-json` and `@npmcli/map-workspaces`. [`pack-package.ts`](../../src/utils/pack-package.ts) therefore keeps `npm-packlist` alone:
 
-Packages now build generated output in `prepack` or `prepare` (or commit it), matching reproducible registry publishing. See [No copying untracked or gitignored files from the working directory](./non-goals.md#no-copying-untracked-or-gitignored-files-from-the-working-directory).
+- Reads `package.json` with `readJson` and normalizes only the fields `npm-packlist` reads (`files`, `main`, `browser`, `bin` including string `bin` and `directories.bin`, `patchedDependencies`), deleting `bundleDependencies` / `bundledDependencies`.
+- Passes the `workspaces` map (`Map<string, string>` of package name to absolute directory, excluding the root itself) from the existing `@manypkg/get-packages` discovery when packing a workspace root, and `undefined` otherwise.
+- Copies candidate files with `fs.copyFile(source, destinationPath, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)` and preserves file mode with `fs.chmod`, verifying each parent directory with `fs.lstat` so tracked files are never overwritten and symlinked directories are never followed.
 
-### Historical measurements and rejected untracked-copy alternatives
+See [No `@npmcli/package-json`, `@npmcli/map-workspaces`, or hand-rolled packlist staging](./non-goals.md#no-npmclipackage-json-npmclimap-workspaces-or-hand-rolled-packlist-staging).
 
-In rolldown (11,408 tracked files and 9.3 GB untracked, mostly `target/`), the former npm-packlist walk measured:
+### Measurements and rejected alternatives
+
+In rolldown (11,408 tracked files and 9.3 GB untracked, mostly `target/`), the `npm-packlist` walk measured:
 
 | Step | Result |
 | --- | --- |
@@ -49,10 +51,15 @@ In rolldown (11,408 tracked files and 9.3 GB untracked, mostly `target/`), the f
 | `packages/rolldown` without `files` | 2,107 files, 1.2 s |
 | Repository root without `files` | 15,494 files, 14.1 s |
 
-Other rejected alternatives while untracked copying was evaluated:
+This is the same walk `npm pack` performs, so its cost matches npm's own file listing.
+
+Other rejected alternatives:
 
 - **Plan from the captured checkout:** ignored configuration such as `.npmrc` and lockfiles is missing.
 - **Tolerate mid-run source changes:** review rounds found divergences involving symlink aliases, Unicode normalization, and missing manifests.
+- **Skip the copy when `prepack` exists:** `"prepack": "clean-pkg-json"` does not build, so that package would publish without `dist`.
+- **Drop untracked-file staging altogether ([#148](https://github.com/privatenumber/git-publish/pull/148)):** broke pre-built `pnpm -r build && npx git-publish` workflows without per-package `prepack` scripts.
+- **Hand-roll untracked-file staging ([#149](https://github.com/privatenumber/git-publish/pull/149)):** ~290 lines reimplementing npm's `files` / `.npmignore` / `.gitignore` / entry-point rules with subtle divergence risks, while `npm-packlist` alone is 27 KB unpacked.
 - **Ask the package manager for its file list:** `yarn pack --dry-run` (Yarn 4) runs `prepack` even with `YARN_ENABLE_SCRIPTS=0`, and `pnpm pack --dry-run` runs scripts unless given `--ignore-scripts`.
 - **Copy every untracked file:** local repositories hold up to 20 GB of untracked files; the root listing alone takes 1 s in rolldown. A spike for [#107](https://github.com/privatenumber/git-publish/issues/107) (`git ls-files --others --directory`, expanding directory entries) matched npm-packlist's published file lists for npm, pnpm, Yarn 4, and Bun across five fixtures, but publication with 20,000 small ignored files plus one 200 MiB ignored file took a median of 8.1 s against 1.2 s (`COPYFILE_FICLONE` did not help).
 - **Git ignore rules and pathspecs (option D):** parent `.gitignore` and `.git/info/exclude` apply when npm would ignore neither; npm chooses `.npmignore` or `.gitignore` per directory; Git's case folding is ASCII-only. Three review rounds found new mismatches.
@@ -60,6 +67,12 @@ Other rejected alternatives while untracked copying was evaluated:
 - **A JS glob matcher over all untracked files:** it would duplicate npm's file-list rules and cannot limit Git's traversal.
 
 Precedent: [pkg.pr.new](https://github.com/stackblitz-labs/pkg.pr.new/blob/657315c454cc07146ab93c7ba5f47e2b4bd2e8c3/packages/cli/index.ts#L942-L951) runs the package manager's pack in the live directory, and [yalc](https://github.com/wclr/yalc/blob/3b834e488837e87df47414fd9917c10f07f0df08/src/copy.ts#L151) lists files with npm-packlist in the live directory. Neither packs a commit snapshot.
+
+### Limits
+
+- Yarn and Bun have different packing rules, but the copy uses npm's list for every manager. Bun omits an untracked `main` outside `files`; npm and pnpm include it.
+
+Revisit if a package manager offers a script-free file listing for every supported version, or if users need publication to exclude live build output entirely.
 
 ## Why not stage the extracted files?
 

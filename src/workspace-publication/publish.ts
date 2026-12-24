@@ -90,6 +90,9 @@ export const publishWorkspaceClosure = async ({
 						cwd: node.package.dir,
 						gitRootPath: repositoryPath,
 						gitSubdirectory: path.relative(repositoryPath, node.package.dir),
+						workspaces: plan.kind === 'workspace'
+							? (node.package.dir === plan.rootDirectory ? plan.workspaces : undefined)
+							: plan.workspaces,
 						manifestFields: versionSha,
 						signal: packageSignal,
 					});
