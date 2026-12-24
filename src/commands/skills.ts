@@ -46,6 +46,10 @@ const findSkillDirectory = async () => {
 	}
 };
 
+if (argv.flags.install === '') {
+	throw new Error('--install requires a directory path.');
+}
+
 const skillDirectory = await findSkillDirectory();
 
 if (argv.flags.install === undefined) {

@@ -22,7 +22,7 @@ npx git-publish
 `git-publish` packs the package like `npm publish` does, commits the packed files to the branch `npm/<current branch>`, pushes it, and prints the install command:
 
 ```sh
-npm i 'owner/repo#npm/main'
+npm i --allow-git=all 'owner/repo#npm/main'
 ```
 
 Run that command in any project that should use the package. To skip `npx`, install `git-publish` globally with `npm install -g git-publish`.

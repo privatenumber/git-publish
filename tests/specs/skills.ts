@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, test, expect } from 'manten';
+import { createFixture } from 'fs-fixture';
 
 const cliPath = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
 const skillUrl = new URL('../../skills/git-publish/SKILL.md', import.meta.url);
@@ -37,18 +37,6 @@ const run = (args: string[], options?: {
 	});
 });
 
-const withTemporaryDirectory = async (callback: (directory: string) => Promise<void>) => {
-	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'git-publish-skills-'));
-	try {
-		await callback(directory);
-	} finally {
-		await fs.rm(directory, {
-			recursive: true,
-			force: true,
-		});
-	}
-};
-
 describe('skills', () => {
 	test('prints the bundled skill', async () => {
 		expect(await run(['skills'])).toStrictEqual({
@@ -58,46 +46,54 @@ describe('skills', () => {
 		});
 	});
 
+	test('rejects empty --install value without writing files', async () => {
+		await using fixture = await createFixture();
+		for (const args of [['skills', '--install'], ['skills', '--install=']]) {
+			const result = await run(args, { cwd: fixture.path });
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toBe('');
+			expect(result.stderr.trim()).toBe('Error: --install requires a directory path.');
+			expect(await fixture.exists('git-publish')).toBe(false);
+		}
+	});
+
 	test('--install creates missing directories', async () => {
-		await withTemporaryDirectory(async (directory) => {
-			const destination = path.join(await fs.realpath(directory), '.agents', 'skills', 'git-publish');
-			expect(await run(['skills', '--install', '.agents/skills/'], { cwd: directory })).toStrictEqual({
-				exitCode: 0,
-				stdout: '',
-				stderr: `Installed the git-publish skill to ${destination}\n`,
-			});
-			expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
+		await using fixture = await createFixture();
+		const destination = path.join(await fs.realpath(fixture.path), '.agents', 'skills', 'git-publish');
+		expect(await run(['skills', '--install', '.agents/skills/'], { cwd: fixture.path })).toStrictEqual({
+			exitCode: 0,
+			stdout: '',
+			stderr: `Installed the git-publish skill to ${destination}\n`,
 		});
+		expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
 	});
 
 	test('--install overwrites an earlier copy', async () => {
-		await withTemporaryDirectory(async (directory) => {
-			const destination = path.join(directory, 'git-publish');
-			await fs.mkdir(destination);
-			await fs.writeFile(path.join(destination, 'SKILL.md'), 'outdated');
-			expect(await run(['skills', '--install', directory])).toStrictEqual({
-				exitCode: 0,
-				stdout: '',
-				stderr: `Installed the git-publish skill to ${destination}\n`,
-			});
-			expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
+		await using fixture = await createFixture({
+			'git-publish/SKILL.md': 'outdated',
 		});
+		const destination = fixture.getPath('git-publish');
+		expect(await run(['skills', '--install', fixture.path])).toStrictEqual({
+			exitCode: 0,
+			stdout: '',
+			stderr: `Installed the git-publish skill to ${destination}\n`,
+		});
+		expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
 	});
 
 	test('--install= expands a leading ~ to the home directory', async () => {
-		await withTemporaryDirectory(async (directory) => {
-			const destination = path.join(directory, '.claude', 'skills', 'git-publish');
-			expect(await run(['skills', '--install=~/.claude/skills'], {
-				env: {
-					HOME: directory,
-					USERPROFILE: directory,
-				},
-			})).toStrictEqual({
-				exitCode: 0,
-				stdout: '',
-				stderr: `Installed the git-publish skill to ${destination}\n`,
-			});
-			expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
+		await using fixture = await createFixture();
+		const destination = path.join(fixture.path, '.claude', 'skills', 'git-publish');
+		expect(await run(['skills', '--install=~/.claude/skills'], {
+			env: {
+				HOME: fixture.path,
+				USERPROFILE: fixture.path,
+			},
+		})).toStrictEqual({
+			exitCode: 0,
+			stdout: '',
+			stderr: `Installed the git-publish skill to ${destination}\n`,
 		});
+		expect(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(skillUrl, 'utf8'));
 	});
 });

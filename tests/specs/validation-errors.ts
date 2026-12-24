@@ -40,6 +40,36 @@ describe('Error cases', () => {
 		expect(await markerFixture.exists('packed')).toBe(false);
 	});
 
+	test('rejects empty --branch and --json values before packing', async () => {
+		await using markerFixture = await createFixture();
+		await using remote = await createGitFixture(undefined, ['--bare']);
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-pkg',
+				version: '1.0.0',
+				scripts: {
+					prepack: `node -e "require('node:fs').writeFileSync(process.argv[1], 'packed')" "${markerFixture.getPath('packed')}"`,
+				},
+			}),
+		}, ['--initial-branch=main']);
+		await fixture.git('add', ['package.json']);
+		await fixture.git('commit', ['-m', 'Initial commit']);
+		await fixture.git('remote', ['add', 'origin', remote.path]);
+
+		for (const args of [['--branch'], ['--branch=']]) {
+			const result = await gitPublish(fixture.path, args);
+			expect(('exitCode' in result) && result.exitCode).toBe(1);
+			expect(result.stderr).toBe('Error: --branch requires a branch name or template.');
+		}
+		for (const args of [['--json'], ['--json=']]) {
+			const result = await gitPublish(fixture.path, args);
+			expect(('exitCode' in result) && result.exitCode).toBe(1);
+			expect(result.stderr).toBe('Error: --json requires a file path.');
+		}
+		expect(await markerFixture.exists('packed')).toBe(false);
+		expect(await remote.git('for-each-ref')).toBe('');
+	});
+
 	test('rejects package selection in a standalone repository', async () => {
 		await using fixture = await createGitFixture({
 			'package.json': JSON.stringify({
@@ -240,7 +270,7 @@ exec "${gitPath}" "$@"
 				.filter(worktree => worktree.startsWith('worktree ') && worktree.includes('/git-publish-'))
 				.map(worktree => worktree.slice('worktree '.length));
 
-			await Promise.all(worktreePaths.map(worktree => git('worktree', ['remove', '--include-private', worktree])));
+			await Promise.all(worktreePaths.map(worktree => git('worktree', ['remove', '--force', worktree])));
 		}
 	});
 

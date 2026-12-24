@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url';
 import { createFixture } from 'fs-fixture';
 
-const failRemovalScript = fileURLToPath(new URL('fail-temporary-directory-removal.mjs', import.meta.url));
+// A file:// URL percent-encodes spaces so NODE_OPTIONS does not split the path.
+const failRemovalScript = new URL('fail-temporary-directory-removal.mjs', import.meta.url).href;
 
 /**
  * Make git-publish fail to remove its temporary directory. Pass `env` to `gitPublish()`.
