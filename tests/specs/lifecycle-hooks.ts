@@ -251,6 +251,40 @@ require('node:fs').writeFileSync('build-output.txt', 'built');
 		}
 	});
 
+	test('does not create a dangling node_modules symlink when node_modules is absent', async () => {
+		const branchName = 'test-no-dangling-node-modules';
+		await using fixture = await createGitFixture({
+			'package.json': JSON.stringify({
+				name: 'test-no-dangling-node-modules',
+				version: '1.0.0',
+				files: ['node-modules-state.txt'],
+				scripts: {
+					prepack: 'node check.js',
+				},
+			}, null, 2),
+			'check.js': `import fs from 'node:fs';
+let state = 'present';
+try {
+	fs.lstatSync('node_modules');
+} catch (error) {
+	state = error.code;
+}
+fs.writeFileSync('node-modules-state.txt', state);
+`,
+		}, [`--initial-branch=${branchName}`]);
+
+		const { git } = fixture;
+		await git('add', ['.']);
+		await git('commit', ['-m', 'Initial commit']);
+		await git('remote', ['add', 'origin', remoteFixture.path]);
+
+		const gitPublishProcess = await gitPublish(fixture.path, ['--fresh']);
+
+		expect('exitCode' in gitPublishProcess).toBe(false);
+		const state = await remoteGit('show', [`npm/${branchName}:node-modules-state.txt`]);
+		expect(state.trim()).toBe('ENOENT');
+	});
+
 	test('surfaces the underlying reason when pack fails', async () => {
 		const branchName = 'test-pack-error-output';
 		const cause = 'the-real-cause-xyz';

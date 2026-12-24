@@ -1,6 +1,4 @@
-import path from 'node:path';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import spawn from 'nano-spawn';
 import { createFixture, type FileTree } from 'fs-fixture';
 import { getStdout } from '../../src/utils/get-stdout.ts';
@@ -57,23 +55,4 @@ esac
 	await fs.chmod(fixture.getPath('.git/mock-ssh'), 0o755);
 	await fixture.git('config', ['core.sshCommand', fixture.getPath('.git/mock-ssh')]);
 	await fixture.git('config', ['ssh.variant', 'simple']);
-};
-
-export const gitWorktree = async (
-	repoPath: string,
-	branchName: string,
-) => {
-	const workingDirectory = path.join(os.tmpdir(), `git-publish-test-${Date.now()}`);
-
-	const gitCurrent = createGit(repoPath);
-	await gitCurrent('worktree', ['add', workingDirectory, '--force', branchName]);
-	await fs.symlink(path.resolve('node_modules'), path.join(workingDirectory, 'node_modules'), 'dir');
-
-	return {
-		path: workingDirectory,
-		git: createGit(workingDirectory),
-		[Symbol.asyncDispose]: async () => {
-			await gitCurrent('worktree', ['remove', '--force', workingDirectory]);
-		},
-	};
 };

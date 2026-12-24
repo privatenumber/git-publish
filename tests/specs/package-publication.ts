@@ -3,7 +3,6 @@ import { createGzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { describe, expect, test } from 'manten';
 import { createFixture } from 'fs-fixture';
-import tarFs from 'tar-fs';
 import tar from 'tar-stream';
 import { importTarball } from '../../src/package-publication/import-tarball.ts';
 import {
@@ -251,46 +250,37 @@ describe('Package publication', () => {
 		}
 	});
 	test('rewrites direct closure dependencies before committing the packed package', async () => {
-		await using packageFixture = await createFixture({
-			package: {
-				'package.json': JSON.stringify({
-					name: '@test/adapter',
-					version: '1.0.0',
-					scripts: {
-						prepare: 'node prepare.js',
-						prepack: 'node prepack.js',
-						build: 'node build.js',
-						preinstall: 'node preinstall.js',
-						install: 'node install.js',
-						postinstall: 'node postinstall.js',
-						postpack: 'node postpack.js',
-					},
-					dependencies: {
-						'core-alias': 'workspace:@test/core@*',
-					},
-					optionalDependencies: {
-						'@test/optional': 'workspace:*',
-					},
-				}, null, 2),
-				'index.js': 'module.exports = 1;',
+		const sourceManifestJson = JSON.stringify({
+			name: '@test/adapter',
+			version: '1.0.0',
+			scripts: {
+				prepare: 'node prepare.js',
+				prepack: 'node prepack.js',
+				build: 'node build.js',
+				preinstall: 'node preinstall.js',
+				install: 'node install.js',
+				postinstall: 'node postinstall.js',
+				postpack: 'node postpack.js',
 			},
-		});
+			dependencies: {
+				'core-alias': 'workspace:@test/core@*',
+			},
+			optionalDependencies: {
+				'@test/optional': 'workspace:*',
+			},
+		}, null, 2);
+		await using packageFixture = await createFixture();
 		const tarballPath = packageFixture.getPath('package.tgz');
-		await pipeline(
-			tarFs.pack(packageFixture.getPath('package'), {
-				map: (header) => {
-					header.name = `package/${header.name}`;
-					return header;
-				},
-			}),
-			createGzip(),
-			createWriteStream(tarballPath),
-		);
+		const pack = tar.pack();
+		pack.entry({ name: 'package/package.json' }, sourceManifestJson);
+		pack.entry({ name: 'package/index.js' }, 'module.exports = 1;');
+		pack.finalize();
+		await pipeline(pack, createGzip(), createWriteStream(tarballPath));
 		await using publishFixture = await createGitFixture();
 		await publishFixture.git('commit', ['--allow-empty', '-m', 'Initial commit']);
 		const preparation = await preparePackagePublication({
 			packageName: '@test/adapter',
-			sourceManifest: JSON.parse(await packageFixture.readFile('package/package.json', 'utf8')),
+			sourceManifest: JSON.parse(sourceManifestJson),
 			packedTarball: tarballPath,
 			importRef: 'refs/git-publish/0',
 			parent: undefined,

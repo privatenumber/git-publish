@@ -156,9 +156,16 @@ const runWithSignals = async (run: (signal: AbortSignal) => Promise<void>) => {
 		await argv.runCommand();
 		return;
 	}
-	// An empty value would resolve to the source repository itself
+	// cleye parses a string flag passed without a value as an empty string
 	if (argv.flags.remote === '') {
+		// An empty value would resolve to the source repository itself
 		throw new Error('--remote requires a remote name or Git URL.');
+	}
+	if (argv.flags.branch === '') {
+		throw new Error('--branch requires a branch name or template.');
+	}
+	if (argv.flags.json === '') {
+		throw new Error('--json requires a file path.');
 	}
 	await assertCleanTree();
 

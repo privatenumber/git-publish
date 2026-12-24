@@ -105,14 +105,17 @@ export const packPackage = async ({
 			recursive: true,
 			force: true,
 		});
+		const source = path.join(sourceDirectory, 'node_modules');
 		try {
-			await fs.symlink(path.join(sourceDirectory, 'node_modules'), target, 'dir');
+			await fs.access(source);
 		} catch (error: unknown) {
-			// If node_modules doesn't exist, ignore (pack will likely fail later)
-			if (!hasErrorCode(error, 'ENOENT')) {
-				throw error;
+			// Skip when node_modules is absent; fs.symlink would otherwise create a dangling link
+			if (hasErrorCode(error, 'ENOENT')) {
+				return;
 			}
+			throw error;
 		}
+		await fs.symlink(source, target, 'dir');
 	};
 	if (isMonorepo) {
 		await linkNodeModules(gitRootPath, packWorktreePath);
