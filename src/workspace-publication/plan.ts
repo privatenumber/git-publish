@@ -6,7 +6,7 @@ import { createPublishGraph, type PublishGraphNode, type WorkspacePeer } from '.
 import { findWorkspacePackages, type Workspace, type WorkspacePackage } from './discover.ts';
 import { createInstallGraph } from './install-graph.ts';
 import { selectRoots, type RootSelection } from './select-roots.ts';
-import { readPlainRangesPolicy } from './link-policy.ts';
+import { readLinkPolicy } from './link-policy.ts';
 import { assignBranches } from './assign-branches.ts';
 
 export type WorkspacePublicationNode = PublishGraphNode & {
@@ -173,12 +173,12 @@ export const planWorkspacePublication = async ({
 			: 'No workspace packages found to publish.');
 	}
 	const roots = [...selected.roots];
-	const plainRanges = await readPlainRangesPolicy(packageManager, workspace.rootDirectory);
+	const policy = await readLinkPolicy(packageManager, workspace.rootDirectory);
 	const graph = createPublishGraph({
 		...workspace,
 		packages: candidates,
 	}, roots, {
-		policy: { plainRanges },
+		policy,
 	});
 	const publicRoot = selected.selection === 'public-root';
 	if (publicRoot && graph.nodes.length === 1 && graph.peers.length === 0) {

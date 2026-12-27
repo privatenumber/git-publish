@@ -6,6 +6,7 @@ import { satisfiesPackedPeer, satisfiesWorkspaceRange } from '../../src/workspac
 import { planWorkspacePublication as planWorkspace } from '../../src/workspace-publication/plan.ts';
 import { createWorkspaceResult, formatWorkspaceResult } from '../../src/workspace-publication/output.ts';
 import type { PackagePreparation } from '../../src/package-publication/prepare.ts';
+import { validatePackedManifest } from '../../src/package-publication/validate.ts';
 import {
 	createPublishGraph,
 	findWorkspacePackageDirectory,
@@ -1216,5 +1217,186 @@ describe('Publication graph', () => {
 		expect(findWorkspacePackageDirectory(workspace, fixture.getPath('packages/app'))?.name).toBe('@test/app');
 		expect(findWorkspacePackageDirectory(workspace, fixture.getPath('packages/app/src'))?.name).toBe('@test/app');
 		expect(findWorkspacePackageDirectory(workspace, fixture.path)).toBeUndefined();
+	});
+
+	test('treats matching npm: aliases as internal only for Yarn (transparent) and Bun', async () => {
+		const createAliasFixture = async (files: Record<string, string>) => createFixture({
+			'package.json': JSON.stringify({
+				private: true,
+				workspaces: ['packages/*'],
+			}),
+			'packages/core/package.json': JSON.stringify({
+				name: 'is-number',
+				version: '1.0.0',
+			}),
+			'packages/scoped/package.json': JSON.stringify({
+				name: '@scope/core',
+				version: '1.2.0',
+			}),
+			'packages/app/package.json': JSON.stringify({
+				name: 'app',
+				version: '1.0.0',
+				dependencies: {
+					alias: 'npm:is-number@^1.0.0',
+					scopedAlias: 'npm:@scope/core@^1.0.0',
+					externalAlias: 'npm:is-number@^2.0.0',
+					registryOnly: 'npm:lodash@latest',
+				},
+				optionalDependencies: {
+					optAlias: 'npm:is-number@1.x',
+				},
+			}),
+			...files,
+		});
+
+		const baseOptions = {
+			sourceName: 'main',
+			sourceCommitId: '0123456789abcdef0123456789abcdef01234567',
+			includePrivate: false,
+			selection: ['app'],
+		};
+
+		// Yarn (default transparent workspaces) and Bun link matching npm: aliases
+		for (const [packageManager, marker] of [
+			['yarn', { 'yarn.lock': '' }],
+			['bun', { 'bun.lock': '' }],
+		] as const) {
+			await using fixture = await createAliasFixture(marker);
+			const plan = await planWorkspacePublication({
+				...baseOptions,
+				cwd: fixture.path,
+				gitRootPath: fixture.path,
+				packageManager,
+			});
+			expect(plan.nodes.map(node => node.key)).toStrictEqual(['is-number', '@scope/core', 'app']);
+			expect(plan.nodes.find(node => node.key === 'app')!.dependencies).toStrictEqual([
+				{
+					key: 'alias',
+					field: 'dependencies',
+					target: 'is-number',
+					specification: 'npm:is-number@^1.0.0',
+				},
+				{
+					key: 'scopedAlias',
+					field: 'dependencies',
+					target: '@scope/core',
+					specification: 'npm:@scope/core@^1.0.0',
+				},
+				{
+					key: 'optAlias',
+					field: 'optionalDependencies',
+					target: 'is-number',
+					specification: 'npm:is-number@1.x',
+				},
+			]);
+		}
+
+		// Yarn with enableTransparentWorkspaces: false keeps npm: aliases external
+		await using yarnDisabled = await createAliasFixture({
+			'yarn.lock': '',
+			'.yarnrc.yml': 'enableTransparentWorkspaces: false\n',
+		});
+		const yarnDisabledPlan = await planWorkspacePublication({
+			...baseOptions,
+			cwd: yarnDisabled.path,
+			gitRootPath: yarnDisabled.path,
+			packageManager: 'yarn',
+		});
+		expect(yarnDisabledPlan.nodes.map(node => node.key)).toStrictEqual(['app']);
+
+		// npm and pnpm (even with linkWorkspacePackages: true) keep npm: aliases external
+		for (const [packageManager, marker] of [
+			['npm', { 'package-lock.json': '{}' }],
+			['pnpm', { 'pnpm-workspace.yaml': 'packages:\n  - packages/*\nlinkWorkspacePackages: true\n' }],
+		] as const) {
+			await using fixture = await createAliasFixture(marker);
+			const plan = await planWorkspacePublication({
+				...baseOptions,
+				cwd: fixture.path,
+				gitRootPath: fixture.path,
+				packageManager,
+			});
+			expect(plan.nodes.map(node => node.key)).toStrictEqual(['app']);
+		}
+	});
+
+	test('fails closed when an npm: alias cannot be resolved deterministically in Yarn or Bun', async () => {
+		const workspace = await discoverTestWorkspace({
+			core: {
+				name: 'is-number',
+				version: '1.0.0',
+			},
+			versionless: {
+				name: 'no-version',
+			},
+			malformed: {
+				name: 'malformed',
+				version: '1.0.0',
+				dependencies: { alias: 'npm:is-number' },
+			},
+			distTag: {
+				name: 'dist-tag',
+				version: '1.0.0',
+				dependencies: { alias: 'npm:is-number@latest' },
+			},
+			targetVersionless: {
+				name: 'target-versionless',
+				version: '1.0.0',
+				dependencies: { alias: 'npm:no-version@^1.0.0' },
+			},
+		});
+
+		for (const [root, expected] of [
+			['malformed', 'Cannot determine how aliased dependency'],
+			['dist-tag', 'Cannot determine whether aliased dependency'],
+			['target-versionless', 'versionless workspace package'],
+		] as const) {
+			let message = '';
+			try {
+				createPublishGraph(workspace, [root], {
+					policy: {
+						plainRanges: true,
+						aliasedRanges: true,
+					},
+				});
+			} catch (error) {
+				expect(error).toBeInstanceOf(Error);
+				message = (error as Error).message;
+			}
+			expect(message).toContain(expected);
+		}
+	});
+
+	test('validates unchanged npm: alias against the packed target version', () => {
+		const edge = {
+			key: 'alias',
+			field: 'dependencies' as const,
+			target: 'is-number',
+			specification: 'npm:is-number@^1.0.0',
+		};
+		const manifest = {
+			name: 'app',
+			version: '1.0.0',
+			dependencies: { alias: 'npm:is-number@^1.0.0' },
+		};
+		expect(() => validatePackedManifest('app', manifest, [edge], [], {
+			from: '/workspace/packages/app',
+			packageManager: 'yarn',
+			targets: new Map([['is-number', {
+				dir: '/workspace/packages/core',
+				version: '1.2.0',
+				sourceVersion: '1.0.0',
+			}]]),
+		})).not.toThrow();
+
+		expect(() => validatePackedManifest('app', manifest, [edge], [], {
+			from: '/workspace/packages/app',
+			packageManager: 'yarn',
+			targets: new Map([['is-number', {
+				dir: '/workspace/packages/core',
+				version: '2.0.0',
+				sourceVersion: '1.0.0',
+			}]]),
+		})).toThrow(/requires "npm:is-number@\^1\.0\.0", but its packed version is "2\.0\.0"/);
 	});
 });

@@ -4,7 +4,7 @@ import type { PackageJson } from '../utils/package-json.ts';
 import type { PackageManager } from '../utils/detect-package-manager.ts';
 import type { WorkspacePublicationPlan } from '../workspace-publication/plan.ts';
 import { parseWorkspaceSpecification, type PublishGraphEdge, type WorkspacePeer } from '../workspace-publication/graph.ts';
-import { satisfiesPackedPeer } from '../workspace-publication/satisfies-range.ts';
+import { parseAliasedRange, satisfiesPackedPeer } from '../workspace-publication/satisfies-range.ts';
 import type { PackagePreparation } from './prepare.ts';
 
 const { stringify } = JSON;
@@ -56,11 +56,18 @@ export const validatePackedManifest = (
 		const target = context.targets.get(edge.target);
 		if (packed === source) {
 			const workspace = parseWorkspaceSpecification(packed);
-			const range = workspace && workspace.kind !== 'path'
-				? (['^', '~'].includes(workspace.range) ? `${workspace.range}${target?.sourceVersion ?? '*'}` : workspace.range)
-				: packed;
+			const alias = parseAliasedRange(packed);
+			let range = packed;
+			if (alias) {
+				range = alias.range;
+			} else if (workspace && workspace.kind !== 'path') {
+				range = ['^', '~'].includes(workspace.range)
+					? `${workspace.range}${target?.sourceVersion ?? '*'}`
+					: workspace.range;
+			}
 			if (semver.validRange(range)
-				&& !(target?.version && satisfiesPackedPeer(range, edge.target, target.version))) {
+				&& !(target?.version
+					&& satisfiesPackedPeer(alias ? packed : range, edge.target, target.version))) {
 				throw new Error(`Package ${stringify(packageName)} dependency ${stringify(edge.key)} requires ${stringify(packed)}, but its packed version is ${stringify(target?.version)}.`);
 			}
 			continue;
