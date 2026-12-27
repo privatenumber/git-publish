@@ -1,6 +1,7 @@
 import path from 'node:path';
+import semver from 'semver';
 import type { Workspace, WorkspacePackage } from './discover.ts';
-import { satisfiesWorkspaceRange } from './satisfies-range.ts';
+import { parseAliasedRange, satisfiesWorkspaceRange } from './satisfies-range.ts';
 
 export type DependencyField = 'dependencies' | 'optionalDependencies';
 
@@ -132,6 +133,7 @@ export const createPublishGraph = (
 	{ policy }: {
 		policy: {
 			plainRanges: boolean;
+			aliasedRanges?: boolean;
 		};
 	},
 ): PublishGraph => {
@@ -193,6 +195,31 @@ export const createPublishGraph = (
 	): string | undefined => {
 		if (specification.startsWith('file:') || specification.startsWith('link:')) {
 			return byDirectory.get(path.resolve(from.dir, specification.slice(specification.indexOf(':') + 1)));
+		}
+		if (specification.startsWith('npm:')) {
+			if (!policy.aliasedRanges) {
+				return undefined;
+			}
+			const alias = parseAliasedRange(specification);
+			if (!alias) {
+				throw new Error(`Cannot determine how aliased dependency ${JSON.stringify(key)}: ${JSON.stringify(specification)} in package ${JSON.stringify(from.name)} resolves.`);
+			}
+			const candidates = byName.get(alias.target);
+			if (!candidates) {
+				return undefined;
+			}
+			if (!semver.validRange(alias.range)) {
+				throw new Error(`Cannot determine whether aliased dependency ${JSON.stringify(key)}: ${JSON.stringify(specification)} in package ${JSON.stringify(from.name)} resolves to workspace package ${JSON.stringify(alias.target)}.`);
+			}
+			if (candidates.some(candidate => !candidate.packageJson.version)) {
+				throw new Error(`Cannot determine whether aliased dependency ${JSON.stringify(key)}: ${JSON.stringify(specification)} in package ${JSON.stringify(from.name)} resolves to versionless workspace package ${JSON.stringify(alias.target)}.`);
+			}
+			if (candidates.some(candidate => (
+				satisfiesWorkspaceRange(candidate.packageJson.version!, alias.range)
+			))) {
+				return alias.target;
+			}
+			return undefined;
 		}
 		if (
 			// Peers always match plain ranges; regular dependencies follow the package manager's policy.

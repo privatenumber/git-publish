@@ -35,19 +35,34 @@ const readPnpmLinkWorkspacePackages = async (rootDirectory: string) => {
 	return configured === true || configured === 'true' || configured === 'deep';
 };
 
+export type LinkPolicy = {
+	plainRanges: boolean;
+	aliasedRanges: boolean;
+};
+
 /**
- * Whether a plain semver range, such as `^1.0.0`, links to a matching workspace package
- * instead of resolving from the registry.
+ * How a package manager links plain semver ranges (such as `^1.0.0`) and `npm:` aliases
+ * to matching workspace packages instead of resolving them from the registry.
  */
-export const readPlainRangesPolicy = async (
+export const readLinkPolicy = async (
 	packageManager: PackageManager,
 	rootDirectory: string,
-): Promise<boolean> => {
+): Promise<LinkPolicy> => {
 	if (packageManager === 'pnpm') {
-		return readPnpmLinkWorkspacePackages(rootDirectory);
+		return {
+			plainRanges: await readPnpmLinkWorkspacePackages(rootDirectory),
+			aliasedRanges: false,
+		};
 	}
 	if (packageManager === 'yarn') {
-		return readYarnTransparentWorkspaces(rootDirectory);
+		const transparent = await readYarnTransparentWorkspaces(rootDirectory);
+		return {
+			plainRanges: transparent,
+			aliasedRanges: transparent,
+		};
 	}
-	return true;
+	return {
+		plainRanges: true,
+		aliasedRanges: packageManager === 'bun',
+	};
 };
